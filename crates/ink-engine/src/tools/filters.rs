@@ -629,7 +629,8 @@ pub fn apply_tonal_rgba8(src: &[u8], w: usize, h: usize, spec: &TonalSpec) -> Ve
                     );
                     h0 = (h0 + dh).rem_euclid(1.0);
                     s0 = if ds >= 0.0 {
-                        (s0 + (1.0 - s0) * ds).clamp(0.0, 1.0)
+                        // Greys have no hue to strengthen, and nearly grey pixels hardly any.
+                        (s0 + (1.0 - s0) * ds * (s0 * 10.0).min(1.0)).clamp(0.0, 1.0)
                     } else {
                         (s0 * (1.0 + ds)).clamp(0.0, 1.0)
                     };

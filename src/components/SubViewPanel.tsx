@@ -30,6 +30,7 @@ import {
   X,
   Rows3,
   Columns3,
+  Pin,
 } from 'lucide-react';
 import { CanvasColorMode } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -1022,6 +1023,14 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
       subViewStoreActions.updateBoardTransform({ ...fit, needsInitialFit: false }, true);
     }, []);
 
+    // A picture an agent was allowed to pin would be lost on a full board.
+    const showCardId = useSubViewStore((s) => s.showCardId ?? null);
+    useEffect(() => {
+      if (!showCardId || stageSize.width <= 0 || stageSize.height <= 0) return;
+      if (viewModeRef.current === 'board') handleFitSelectedCard(showCardId);
+      useSubViewStore.setState({ showCardId: null });
+    }, [showCardId, stageSize, items, handleFitSelectedCard]);
+
     const handleSubRotateBy = useCallback((deltaDeg: number) => {
       if (viewModeRef.current === 'board') {
         subViewStoreActions.updateBoardTransform(
@@ -1831,13 +1840,22 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                       className="w-4 h-4 object-cover rounded-ui-xs shrink-0 bg-ui-void"
                     />
                   ) : (
-                    <div className="w-4 h-4 rounded-ui-xs shrink-0 bg-ui-control flex items-center justify-center text-[8px] font-ui-mono tabular-nums">
+                    <div className="w-4 h-4 rounded-ui-xs shrink-0 bg-ui-control flex items-center justify-center text-[10px] font-ui-mono tabular-nums">
                       {idx + 1}
                     </div>
                   )}
                   <span className="truncate flex-1" title={item.name}>
                     {item.name}
                   </span>
+                  {item.addedByAgent && (
+                    <span
+                      data-testid={`subview-agent-pin-${item.id}`}
+                      className="flex items-center gap-0.5 text-[9px] text-ui-muted shrink-0"
+                    >
+                      <Pin className="w-2.5 h-2.5" aria-hidden="true" />
+                      {t('Added by an agent')}
+                    </span>
+                  )}
                   {viewMode === 'board' && (
                     <button
                       type="button"
@@ -1847,8 +1865,10 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                           locked: !item.locked,
                         });
                       }}
+                      aria-label={item.locked ? t('Unlock Card') : t('Lock Card Position')}
+                      aria-pressed={item.locked}
                       title={item.locked ? t('Unlock Card') : t('Lock Card Position')}
-                      className={`w-4 h-4 flex items-center justify-center rounded-ui-xs cursor-pointer ${
+                      className={`w-5 h-5 flex items-center justify-center rounded-ui-xs cursor-pointer ${
                         item.locked
                           ? 'text-ui-warning'
                           : 'text-ui-muted hover:text-ui-primary'
@@ -1861,7 +1881,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                       )}
                     </button>
                   )}
-                  <span className="text-[8.5px] text-ui-muted font-ui-mono tabular-nums shrink-0">
+                  <span className="text-[10px] text-ui-muted font-ui-mono tabular-nums shrink-0">
                     {item.width}×{item.height}
                   </span>
                 </div>
@@ -2000,7 +2020,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                 title={t('Card Opacity: {percent}% (Click to cycle)', {
                   percent: Math.round(activeItem.opacity * 100),
                 })}
-                className="h-4 px-1 rounded-ui-xs text-[8.5px] font-ui-mono tabular-nums text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
+                className="h-5 px-1 rounded-ui-xs text-[10px] font-ui-mono tabular-nums text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
               >
                 {`${Math.round(activeItem.opacity * 100)}%`}
               </button>
@@ -2102,14 +2122,19 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
 
           {/* Error Pill */}
           {loadError && (
-            <div className="absolute bottom-7 left-1.5 right-1.5 z-30 px-1.5 py-0.5 rounded-ui-xs bg-ui-elevated border border-ui-danger/50 text-[9px] text-ui-danger flex items-center justify-between gap-1">
+            <div
+              role="alert"
+              className="absolute bottom-7 left-1.5 right-1.5 z-30 px-2 py-1 rounded-ui-xs bg-ui-elevated border border-ui-danger/50 text-[11px] text-ui-danger flex items-center justify-between gap-1.5"
+            >
               <span className="truncate">{loadError}</span>
               <button
                 type="button"
+                aria-label={t('Dismiss error')}
+                title={t('Dismiss error')}
                 onClick={() => setLoadError(null)}
-                className="shrink-0 hover:text-ui-primary cursor-pointer"
+                className="w-6 h-6 flex items-center justify-center rounded-ui-xs shrink-0 hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
               >
-                <X className="w-2.5 h-2.5" />
+                <X className="w-3 h-3" />
               </button>
             </div>
           )}
@@ -2124,11 +2149,11 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                 className="w-2.5 h-2.5 rounded-ui-xs border border-ui-strong shrink-0"
                 style={{ backgroundColor: sampledHex }}
               />
-              <span className="text-[9px] font-ui-mono tabular-nums text-ui-primary uppercase">
+              <span className="text-[10px] font-ui-mono tabular-nums text-ui-primary uppercase">
                 {sampledHex}
               </span>
               {sampledValuePct !== null && (
-                <span className="text-[8.5px] font-ui-mono tabular-nums text-ui-muted">
+                <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">
                   V{sampledValuePct}
                 </span>
               )}

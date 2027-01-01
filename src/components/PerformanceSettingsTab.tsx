@@ -614,7 +614,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-ui-primary truncate">{gpuName}</span>
-                    <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted font-ui-mono tabular-nums shrink-0">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted font-ui-mono tabular-nums shrink-0">
                       {t(formatGpuKindLabel(gpu.kind))}
                       {gpu.vramMb > 0 ? ` · ${formatMb(gpu.vramMb)}` : ''}
                     </span>

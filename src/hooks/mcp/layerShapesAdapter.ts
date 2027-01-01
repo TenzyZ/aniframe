@@ -30,6 +30,7 @@ import { normalizeTextSettings } from '../../utils/textSettings';
 import { textReplacements } from '../../utils/vectorLayerRenderer';
 import { computeMergeFolderLayers } from '../layerManager/layerTreeOps';
 import type { LayerShapesAdapter } from '../../services/mcp/tools/layerShapes';
+import { AGENT_NO_REFERENCE_LAYER_ERROR } from '../../services/mcp/mcpToolKit';
 import { newLayerBase, placeAbove, type AdapterKit } from './adapterKit';
 import { patchLayer } from './layerEffectsAdapter';
 
@@ -207,6 +208,11 @@ export function createLayerShapesAdapter(
 
     async encloseFill(docId, request) {
       kit.ensureActive(docId);
+      const referMode = request.reference
+        ? ('refer-reference' as const)
+        : request.referAllLayers
+          ? ('refer-all' as const)
+          : ('refer-active' as const);
       const common = {
         points: request.points,
         color: request.color,
@@ -215,17 +221,26 @@ export function createLayerShapesAdapter(
         closeGap: request.closeGap,
         areaScale: request.expand,
         antiAlias: true,
-        referMode: request.referAllLayers ? ('refer-all' as const) : ('refer-active' as const),
+        referMode,
+        boundaryLayerId: request.boundaryLayerId ?? null,
         layerId: request.layerId,
         hiddenLayerIds: request.hiddenLayerIds,
       };
-      const res = kit.requireResult(
-        request.brushRadius === null
-          ? await nativeEncloseFillDoc({ ...common, encloseTarget: request.gapsOnly ? 'unfilled-only' : 'all-enclosed' }, docId)
-          : await nativePaintUnfilledDoc({ ...common, brushRadius: request.brushRadius }, docId),
-        'The enclose fill is not available.'
-      );
-      return { modified: res.modified };
+      try {
+        const res = kit.requireResult(
+          request.brushRadius === null
+            ? await nativeEncloseFillDoc({ ...common, encloseTarget: request.gapsOnly ? 'unfilled-only' : 'all-enclosed' }, docId)
+            : await nativePaintUnfilledDoc({ ...common, brushRadius: request.brushRadius }, docId),
+          'The enclose fill is not available.'
+        );
+        return { modified: res.modified };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('No Reference layer is visible')) {
+          throw new Error(AGENT_NO_REFERENCE_LAYER_ERROR);
+        }
+        throw err;
+      }
     },
   };
 }

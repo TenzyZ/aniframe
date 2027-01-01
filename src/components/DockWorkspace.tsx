@@ -26,12 +26,14 @@ import {
   PanelRight,
   Compass,
   Images,
+  FolderOpen,
   Box,
   Info,
   Play,
   PinOff,
   Minus,
   Keyboard,
+  Clapperboard,
 } from 'lucide-react';
 import { CanvasColorMode, CspBrush, MenuSection } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -103,6 +105,15 @@ const LazyStudio3DPanel = React.lazy(() =>
 const LazySubViewPanel = React.lazy(() =>
   import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel }))
 );
+const LazySecondViewPanel = React.lazy(() =>
+  import('./SecondViewPanel').then((m) => ({ default: m.SecondViewPanel }))
+);
+const LazyVideoReferencePanel = React.lazy(() =>
+  import('./VideoReferencePanel').then((m) => ({ default: m.VideoReferencePanel }))
+);
+const LazyLibraryPanel = React.lazy(() =>
+  import('./LibraryPanel').then((m) => ({ default: m.LibraryPanel }))
+);
 
 const DND_PANEL_MIME = 'application/x-aniframe-panel';
 
@@ -118,8 +129,14 @@ export function renderPanelIcon(panelId: DockPanelId, className = 'w-3.5 h-3.5')
       return <CircleDot className={className} />;
     case 'navigator':
       return <Compass className={className} />;
+    case 'second-view':
+      return <Columns2 className={className} />;
     case 'sub-view':
       return <Images className={className} />;
+    case 'video-reference':
+      return <Clapperboard className={className} />;
+    case 'library':
+      return <FolderOpen className={className} />;
     case 'studio-3d':
       return <Box className={className} />;
     case 'info':
@@ -3143,10 +3160,33 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
           return navigatorProps ? (
             <NavigatorPanel {...navigatorProps} themePreset={themePreset} />
           ) : null;
+        case 'second-view':
+          return navigatorProps ? (
+            <React.Suspense fallback={null}>
+              <LazySecondViewPanel
+                dimensions={navigatorProps.dimensions}
+                layers={navigatorProps.layers}
+                showCheckerboard={navigatorProps.showCheckerboard}
+                themePreset={themePreset}
+              />
+            </React.Suspense>
+          ) : null;
         case 'sub-view':
           return (
             <React.Suspense fallback={null}>
               <LazySubViewPanel colorMode={colorMode} themePreset={themePreset} />
+            </React.Suspense>
+          );
+        case 'video-reference':
+          return (
+            <React.Suspense fallback={null}>
+              <LazyVideoReferencePanel />
+            </React.Suspense>
+          );
+        case 'library':
+          return (
+            <React.Suspense fallback={null}>
+              <LazyLibraryPanel />
             </React.Suspense>
           );
         case 'studio-3d':

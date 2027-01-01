@@ -45,8 +45,7 @@ import {
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 import { inAppUpdatesEnabled, updaterService } from '../services/updaterService';
 import { useUpdaterStore } from '../stores/useUpdaterStore';
-import { getChangelogForVersion } from '../utils/changelog';
-import { ChangelogBox } from './ChangelogBox';
+import { VersionNotes } from './UpdateNotes';
 import { QuickPaletteEditor } from './canvasArea/QuickPalettePopover';
 import {
   AppSettings,
@@ -1726,17 +1725,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="text-xs text-ui-primary truncate">{td(cmd.label)}</span>
-                                <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted">
                                   {td(cmd.category)}
                                 </span>
                                 {cmd.groupBadge && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-control text-ui-secondary shrink-0">
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-control text-ui-secondary shrink-0">
                                     {td(cmd.groupBadge)}
                                   </span>
                                 )}
                                 {cmd.springLoaded && (
                                   <span
-                                    className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-accent-subtle text-ui-accent"
+                                    className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-accent-subtle text-ui-accent"
                                     title={t('Hold key > 250ms to temporarily activate and revert on release')}
                                   >
                                     {t('Hold')}
@@ -1951,22 +1950,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {t('A free, open-source app for drawing and frame-by-frame animation. It opens PSD and Clip Studio files, loads .sut brushes, and lets people draw together on the same canvas.')}
                 </p>
 
-                {(() => {
-                  const activeVer = runtimeAppVersion || APP_VERSION;
-                  const changelogEntry =
-                    getChangelogForVersion(activeVer) ?? getChangelogForVersion();
-                  if (!changelogEntry) return null;
-                  return (
-                    <section className="space-y-2 pt-2 border-t border-ui-subtle">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-medium text-ui-primary tabular-nums">
-                          {t("What's New in v{version}", { version: changelogEntry.version })}
-                        </h3>
-                      </div>
-                      <ChangelogBox entry={changelogEntry} maxHeightClass="max-h-48" />
-                    </section>
-                  );
-                })()}
+                <section className="pt-2 border-t border-ui-subtle">
+                  <VersionNotes currentVersion={runtimeAppVersion || APP_VERSION} />
+                </section>
 
                 {isDesktopTauri && !inAppUpdatesEnabled() && (
                   <section className="flex items-center justify-between gap-3 pt-2 border-t border-ui-subtle">
@@ -2056,7 +2042,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <span>
                                 {updaterStatus === 'downloading'
                                   ? t('View Progress')
-                                  : t('View Update')}
+                                  : t('Download update')}
                               </span>
                             </button>
                           )}

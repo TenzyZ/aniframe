@@ -1259,7 +1259,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                     left: `${m.offsetX + 4}px`,
                     top: `${m.offsetY + 4}px`,
                   }}
-                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[8px] font-ui-mono uppercase tracking-wider text-ui-primary"
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[10px] font-ui-mono uppercase tracking-wider text-ui-primary"
                 >
                   {t('CLR')}
                 </span>
@@ -1271,7 +1271,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                     right: `${Math.max(4, m.stageW - (m.offsetX + m.drawW) + 4)}px`,
                     top: `${m.offsetY + 4}px`,
                   }}
-                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[8px] font-ui-mono uppercase tracking-wider text-ui-primary"
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[10px] font-ui-mono uppercase tracking-wider text-ui-primary"
                 >
                   {t('B/W')}
                 </span>

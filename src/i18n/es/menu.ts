@@ -10,6 +10,7 @@ export const ES_MENU: TranslationDictionary = {
   // File menu
   'New...': 'Nuevo...',
   'Import Brush (.inkb, .sut)...': 'Importar pincel (.inkb, .sut)...',
+  'Import Brush (.inkb, .sut, .abr)...': 'Importar pincel (.inkb, .sut, .abr)...',
   'Importing Brush: {name}...': 'Importando pincel: {name}...',
   'Imported brush "{name}"': 'Pincel "{name}" importado',
   'Failed to import brush file.': 'No se pudo importar el archivo de pincel.',
@@ -214,6 +215,7 @@ export const ES_MENU: TranslationDictionary = {
   'Tool Property': 'Propiedades de la herramienta',
   'Brush Size': 'Tamaño del pincel',
   'Navigator': 'Navegador',
+  'Second View': 'Segunda vista',
   'References': 'Referencias',
   'Info': 'Información',
   'Color Wheel': 'Círculo cromático',
@@ -598,4 +600,11 @@ export const ES_MENU: TranslationDictionary = {
   'Rotate the active layer (or selection) 90° counter-clockwise': 'Gira la capa (o selección) 90° a la izquierda',
   'Fill the selection (or the whole layer) with the main color': 'Rellena la selección (o toda la capa) con el color principal',
   'Crop the canvas to the bounds of the current selection': 'Recorta el lienzo a los límites de la selección actual',
+  'Hue/Saturation...': 'Tono/Saturación...',
+  'Posterize...': 'Posterizar...',
+  'Invert...': 'Invertir...',
+  'Threshold...': 'Umbral...',
+  'Mask from Layer Below': 'Máscara desde la capa inferior',
+  'Mask from Selection': 'Máscara desde la selección',
+  'Apply Mask': 'Aplicar máscara',
 };

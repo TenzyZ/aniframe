@@ -245,6 +245,10 @@ export interface NativeCompositorDisplayConfig {
   autoCreateCelForFrame?: number | null;
   layerStackCaching: boolean;
   renderScale?: number;
+  /** When zooming turns pixels hard-edged: from 400 % (`auto`), from 100 % or never. */
+  pixelFilter?: 'auto' | 'sharp' | 'smooth';
+  /** Solid colour in place of paper or checkerboard, on screen only. */
+  backingColor?: [number, number, number, number] | null;
 }
 
 export interface NativeFlattenOptions {
@@ -299,6 +303,21 @@ export interface NativeWebviewTouchSample {
   altKey?: boolean;
 }
 
+export interface NativeWebviewViewSample {
+  docX: number;
+  docY: number;
+  pressure: number;
+  tiltX: number;
+  tiltY: number;
+  twist: number;
+  timestampMs: number;
+  phase: 1 | 2 | 3 | 4;
+  isEraser?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Phase 2: Rust Document Store, Layer Tree, CoW History & Tiered Memory Types
 // ---------------------------------------------------------------------------
@@ -316,6 +335,7 @@ export interface NativeLayerNodeMeta {
   collapsed?: boolean;
   parentId: string | null;
   isReference?: boolean;
+  isPicture?: boolean;
   colorLabel?: LayerColorLabel;
   backgroundColor?: string;
   thumbnailUrl?: string;
@@ -365,6 +385,7 @@ export interface NativeLayerPropsPatch {
   collapsed?: boolean;
   parentId?: string | null;
   isReference?: boolean;
+  isPicture?: boolean;
   colorLabel?: LayerColorLabel;
   isToneLayer?: boolean;
   toneEnabled?: boolean;
@@ -1228,6 +1249,25 @@ export async function pushNativeTouchSamples(
   }
   try {
     const accepted = await invokeNative<boolean>('native_engine_push_touch_samples', { samples });
+    return Boolean(accepted);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Forwards document-space Second View drawing samples (`backend = 5`) into the native engine
+ * SPSC ring. An empty array acts as an availability probe (`true` when supported and attached;
+ * `false` on unsupported platforms or when the native engine is not active).
+ */
+export async function pushNativeViewSamples(
+  samples: NativeWebviewViewSample[]
+): Promise<boolean> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) {
+    return false;
+  }
+  try {
+    const accepted = await invokeNative<boolean>('native_engine_push_view_samples', { samples });
     return Boolean(accepted);
   } catch {
     return false;
@@ -2950,6 +2990,34 @@ export async function addNativeLayerMask(
   });
 }
 
+export async function addNativeLayerMaskFromLayer(
+  docId: string,
+  layerId: string,
+  sourceLayerId: string,
+  recordHistory: boolean = true
+): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_mask_from_layer', {
+    docId,
+    layerId,
+    sourceLayerId,
+    recordHistory,
+  });
+}
+
+export async function addNativeLayerMaskFromSelection(
+  docId: string,
+  layerId: string,
+  recordHistory: boolean = true
+): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_mask_from_selection', {
+    docId,
+    layerId,
+    recordHistory,
+  });
+}
+
 export async function removeNativeLayerMask(
   docId: string,
   layerId: string,
@@ -3440,7 +3508,7 @@ export interface NativeRectI32 {
 }
 
 export type NativeSelectionCombineMode = 'replace' | 'add' | 'subtract' | 'intersect';
-export type NativeWandReferMode = 'active' | 'all' | 'reference';
+export type NativeWandReferMode = 'active' | 'all' | 'reference' | 'selected';
 
 export interface NativeSelectionMetaSnapshot {
   active: boolean;
@@ -3511,8 +3579,14 @@ export async function nativeSelectMagicWand(params: {
   tolerance?: number;
   contiguous?: boolean;
   antiAlias?: boolean;
+  closeGap?: number;
+  areaScale?: number;
   referMode?: NativeWandReferMode;
   mode?: NativeSelectionCombineMode;
+  /** Samples this layer or folder alone as the boundary instead of `referMode`. */
+  boundaryLayerId?: string | null;
+  /** Layers or folders checked in the Layers panel when `referMode === 'selected'`. */
+  selectedLayerIds?: string[];
   /** Samples this layer instead of the active one, and refuses rather than ends a stroke in progress. */
   layerId?: string;
   /** With `layerId`: cels that are not shown on the frame being edited. */
@@ -3528,8 +3602,12 @@ export async function nativeSelectMagicWand(params: {
     tolerance: params.tolerance ?? 32,
     contiguous: params.contiguous ?? true,
     antiAlias: params.antiAlias ?? true,
+    closeGap: Math.max(0, Math.round(params.closeGap ?? 0)),
+    areaScale: Math.round(params.areaScale ?? 0),
     referMode: params.referMode ?? 'active',
     mode: params.mode ?? 'replace',
+    ...(params.boundaryLayerId ? { boundaryLayerId: params.boundaryLayerId } : {}),
+    ...(params.selectedLayerIds?.length ? { selectedLayerIds: params.selectedLayerIds } : {}),
   });
 }
 
@@ -3795,7 +3873,11 @@ export function nativeLiquifyCancel(): Promise<void> {
 
 // --- 3. Direct Rust Flood Fill, Lasso Fill, Smart Line Fill & Eyedropper ---
 
-export type NativeFillReferMode = 'refer-all' | 'refer-active' | 'refer-reference';
+export type NativeFillReferMode =
+  | 'refer-all'
+  | 'refer-active'
+  | 'refer-reference'
+  | 'refer-selected';
 export type NativeEncloseTarget = 'all-enclosed' | 'unfilled-only';
 
 export interface NativeFillOutcome {
@@ -3823,8 +3905,10 @@ export async function nativeFloodFillDoc(
     antiAlias?: boolean;
     opacity?: number;
     referMode?: NativeFillReferMode;
-    /** Finds the area on this layer alone, such as the line art, instead of `referMode`. */
+    /** Finds the area on this layer or folder alone, such as the line art, instead of `referMode`. */
     boundaryLayerId?: string | null;
+    /** Layers or folders checked in the Layers panel when `referMode === 'refer-selected'`. */
+    selectedLayerIds?: string[];
     layerId?: string | null;
     /** Layers left out when finding the area, such as cels not shown on the frame being edited. */
     hiddenLayerIds?: string[];
@@ -3845,6 +3929,7 @@ export async function nativeFloodFillDoc(
       opacity: params.opacity ?? 1.0,
       referMode: params.referMode ?? 'refer-all',
       ...(params.boundaryLayerId ? { boundaryLayerId: params.boundaryLayerId } : {}),
+      ...(params.selectedLayerIds?.length ? { selectedLayerIds: params.selectedLayerIds } : {}),
       layerId: params.layerId ?? null,
       hiddenLayerIds: params.hiddenLayerIds ?? [],
     },
@@ -3884,6 +3969,10 @@ export async function nativeEncloseFillDoc(
     antiAlias?: boolean;
     opacity?: number;
     referMode?: NativeFillReferMode;
+    /** Finds the area on this layer or folder alone instead of `referMode`. */
+    boundaryLayerId?: string | null;
+    /** Layers or folders checked in the Layers panel when `referMode === 'refer-selected'`. */
+    selectedLayerIds?: string[];
     encloseTarget?: NativeEncloseTarget;
     layerId?: string | null;
     /** Layers left out when finding the area, such as cels not shown on the frame being edited. */
@@ -3903,6 +3992,8 @@ export async function nativeEncloseFillDoc(
       antiAlias: params.antiAlias ?? true,
       opacity: params.opacity ?? 1.0,
       referMode: params.referMode ?? 'refer-all',
+      ...(params.boundaryLayerId ? { boundaryLayerId: params.boundaryLayerId } : {}),
+      ...(params.selectedLayerIds?.length ? { selectedLayerIds: params.selectedLayerIds } : {}),
       encloseTarget: params.encloseTarget ?? 'all-enclosed',
       layerId: params.layerId ?? null,
       hiddenLayerIds: params.hiddenLayerIds ?? [],
@@ -3921,7 +4012,13 @@ export async function nativePaintUnfilledDoc(
     antiAlias?: boolean;
     opacity?: number;
     referMode?: NativeFillReferMode;
+    /** Finds the area on this layer or folder alone instead of `referMode`. */
+    boundaryLayerId?: string | null;
+    /** Layers or folders checked in the Layers panel when `referMode === 'refer-selected'`. */
+    selectedLayerIds?: string[];
     layerId?: string | null;
+    /** Layers left out when finding the area, such as cels not shown on the frame being edited. */
+    hiddenLayerIds?: string[];
   },
   docId?: string | null
 ): Promise<NativeFillOutcome | null> {
@@ -3938,7 +4035,10 @@ export async function nativePaintUnfilledDoc(
       antiAlias: params.antiAlias ?? true,
       opacity: params.opacity ?? 1.0,
       referMode: params.referMode ?? 'refer-all',
+      ...(params.boundaryLayerId ? { boundaryLayerId: params.boundaryLayerId } : {}),
+      ...(params.selectedLayerIds?.length ? { selectedLayerIds: params.selectedLayerIds } : {}),
       layerId: params.layerId ?? null,
+      hiddenLayerIds: params.hiddenLayerIds ?? [],
     },
   });
 }
@@ -4434,6 +4534,11 @@ export async function commitNativeVectorEdit(
     recordHistory?: boolean;
     /** Creates the layer in the same undo step. */
     newLayer?: { layer: LayerItem; insertIndex: number };
+    /** Timing and layer opacities that change in the same undo step as new strokes. */
+    step?: {
+      timeline?: { before: AnimationTimeline; after: AnimationTimeline };
+      opacities?: { layerId: string; opacity: number }[];
+    };
   }
 ): Promise<NativeVectorCommitResult | null> {
   if (!isTauriDesktopRuntime()) return null;
@@ -4446,6 +4551,7 @@ export async function commitNativeVectorEdit(
     newLayer: options?.newLayer
       ? { layer: toNativeLayerNodeMeta(options.newLayer.layer), insertIndex: options.newLayer.insertIndex }
       : null,
+    step: options?.step ?? null,
   });
 }
 
@@ -4873,4 +4979,140 @@ export async function readNativeLayerMaskRgba(
   const rgba = new Uint8ClampedArray(new ArrayBuffer(bytes.byteLength - 10));
   rgba.set(bytes.subarray(10));
   return { width, height, defaultColor, rgba };
+}
+
+export interface NativeLibraryRasterPatch {
+  layerId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bytes: Uint8Array;
+}
+
+export interface NativeLibraryMaskPatch {
+  layerId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  defaultValue: number;
+  bytes: Uint8Array;
+}
+
+export async function libraryLoadIndex(): Promise<string | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const invoke = await getTauriInvoke();
+  const res = await invoke<string | null>('library_load_index');
+  return typeof res === 'string' ? res : null;
+}
+
+export async function librarySaveIndex(indexJson: string): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  const invoke = await getTauriInvoke();
+  await invoke<void>('library_save_index', { indexJson });
+}
+
+export async function libraryBackupAndResetIndex(): Promise<string> {
+  if (!isTauriDesktopRuntime()) return '';
+  const invoke = await getTauriInvoke();
+  const res = await invoke<string>('library_backup_and_reset_index');
+  return typeof res === 'string' ? res : '';
+}
+
+export async function libraryWriteAsset(
+  assetId: string,
+  ext: 'json' | 'bin',
+  bytes: Uint8Array
+): Promise<number> {
+  if (!isTauriDesktopRuntime()) return bytes.byteLength;
+  const invoke = await getTauriInvoke();
+  const payload =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+  return invoke<number>('library_write_asset', payload, {
+    headers: {
+      'x-asset-id': encodeURIComponent(assetId),
+      'x-ext': encodeURIComponent(ext),
+    },
+  });
+}
+
+export async function libraryReadAsset(
+  assetId: string,
+  ext: 'json' | 'bin'
+): Promise<Uint8Array | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const invoke = await getTauriInvoke();
+  const raw = await invoke<ArrayBuffer>('library_read_asset', { assetId, ext });
+  const bytes = new Uint8Array(raw);
+  return bytes.byteLength > 0 ? bytes : null;
+}
+
+export async function libraryDeleteAsset(assetId: string, ext: 'json' | 'bin'): Promise<void> {
+  if (!isTauriDesktopRuntime()) return;
+  const invoke = await getTauriInvoke();
+  await invoke<void>('library_delete_asset', { assetId, ext });
+}
+
+export async function libraryGetStats(): Promise<{
+  totalBytes: number;
+  assetCount: number;
+  rootPath: string;
+}> {
+  if (!isTauriDesktopRuntime()) return { totalBytes: 0, assetCount: 0, rootPath: '' };
+  const invoke = await getTauriInvoke();
+  return invoke<{ totalBytes: number; assetCount: number; rootPath: string }>('library_get_stats');
+}
+
+export async function libraryInsertLayersAtomic(
+  docId: string,
+  layers: LayerItem[],
+  activeLayerId: string | null,
+  options: {
+    historyLabel: string;
+    replacements: ReadonlyArray<NativeLibraryRasterPatch>;
+    maskReplacements: ReadonlyArray<NativeLibraryMaskPatch>;
+  }
+): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!(await ensureNativeBridgeActive())) return null;
+  const metadata = bridgeTextEncoder.encode(
+    JSON.stringify({
+      layers: layers.map(toNativeLayerNodeMeta),
+      activeLayerId: activeLayerId ?? null,
+      historyLabel: options.historyLabel,
+      replacements: options.replacements.map(({ bytes, ...rect }) => {
+        if (bytes.byteLength !== rect.width * rect.height * 4) {
+          throw new Error('Incomplete library raster pixels.');
+        }
+        return rect;
+      }),
+      maskReplacements: options.maskReplacements.map(({ bytes, ...rect }) => {
+        if (bytes.byteLength !== rect.width * rect.height) {
+          throw new Error('Incomplete library mask pixels.');
+        }
+        return rect;
+      }),
+    })
+  );
+  const totalBytes =
+    4 +
+    metadata.length +
+    options.replacements.reduce((n, r) => n + r.bytes.byteLength, 0) +
+    options.maskReplacements.reduce((n, m) => n + m.bytes.byteLength, 0);
+  const payload = new Uint8Array(totalBytes);
+  new DataView(payload.buffer).setUint32(0, metadata.length, true);
+  payload.set(metadata, 4);
+  let offset = 4 + metadata.length;
+  for (const r of options.replacements) {
+    payload.set(r.bytes, offset);
+    offset += r.bytes.byteLength;
+  }
+  for (const m of options.maskReplacements) {
+    payload.set(m.bytes, offset);
+    offset += m.bytes.byteLength;
+  }
+  const invoke = await getTauriInvoke();
+  return invoke<NativeDocumentMetaSnapshot>('library_insert_layers_atomic', payload, {
+    headers: { 'x-doc-id': encodeURIComponent(docId) },
+  });
 }

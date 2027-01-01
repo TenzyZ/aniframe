@@ -73,7 +73,7 @@ const ToggleSwitchInner: React.FC<ToggleSwitchProps> = ({
         data-checked={checked ? 'true' : 'false'}
         title={title}
         onClick={handleToggle}
-        className={`group inline-flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-ui-focus ${
+        className={`group inline-flex min-h-6 min-w-7 items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-ui-focus ${
           disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
         } ${className}`}
       >
@@ -93,13 +93,13 @@ const ToggleSwitchInner: React.FC<ToggleSwitchProps> = ({
       data-checked={checked ? 'true' : 'false'}
       title={title}
       onClick={handleToggle}
-      className={`group w-full flex items-center justify-between gap-2 text-left select-none rounded-ui-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-ui-focus ${
+      className={`group w-full min-h-6 flex items-center justify-between gap-2 text-left select-none rounded-ui-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-ui-focus ${
         description ? 'py-1' : 'py-0.5'
       } ${disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'} ${className}`}
     >
       <span className="min-w-0 flex-1">
         <span
-          className={`block text-[11px] leading-tight truncate transition-colors ${
+          className={`block text-[11px] leading-snug break-words transition-colors ${
             disabled
               ? 'text-ui-disabled'
               : checked
@@ -110,7 +110,7 @@ const ToggleSwitchInner: React.FC<ToggleSwitchProps> = ({
           {label}
         </span>
         {description && (
-          <span className="block text-[10px] text-ui-muted leading-snug truncate mt-0.5">
+          <span className="block text-[11px] text-ui-muted leading-snug break-words mt-0.5">
             {description}
           </span>
         )}

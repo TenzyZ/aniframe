@@ -14,7 +14,13 @@ use crate::tiles::{
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+pub const NO_REFERENCE_LAYER_ERROR: &str =
+    "No Reference layer is visible. Mark your line layer as Reference, or choose All layers.";
+
+pub const NO_SELECTED_BOUNDARY_LAYER_ERROR: &str =
+    "No selected layer is visible. Select a visible layer or folder in the Layers panel.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -23,6 +29,7 @@ pub enum FillReferMode {
     ReferAll,
     ReferActive,
     ReferReference,
+    ReferSelected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -187,11 +194,10 @@ fn resolve_target_layer_id(doc: &Document, explicit: Option<&str>) -> Result<Lay
 }
 
 /// Layer subset selector for full-fidelity CPU document rect compositing
-/// (shared across Flood Fill, Smart Line Fill, Eyedropper, and Clone/Heal AllVisible).
+/// (shared across Eyedropper and Clone/Heal AllVisible).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompositeLayerFilter {
     AllVisible,
-    ReferenceOnly,
 }
 
 #[inline]
@@ -379,49 +385,220 @@ fn read_combined_mask_rect(
     Ok(combined)
 }
 
-/// Full-fidelity CPU document rect compositor matching the DX12 compositor stack:
-/// honors `doc.effective_opacity`, layer & ancestor folder masks, `clipped` (`source-atop`
-/// clipping groups so clipped layers never bleed outside base alpha), Adjustment layers
-/// (`Curves`/`Levels`/`GradientMap`/`ColorBalance` via `compositor_cpu::CompiledAdjustment`),
-/// `ExpressionColor`, and CSP two-tone Layer Color tint!
-pub(crate) fn composite_document_rect_rgba(
-    doc: &Document,
-    rect: RectI32,
-    filter: CompositeLayerFilter,
-    scratch: Option<&dyn ScratchBackend>,
-) -> Result<Vec<u8>, String> {
-    composite_without(doc, rect, filter, &[], scratch)
+#[derive(Debug, Clone, Copy)]
+pub enum BoundarySource<'a> {
+    Active(&'a str),
+    AllVisible,
+    Reference,
+    LayerOrFolder(&'a str),
+    Selected(&'a [LayerId]),
 }
 
-/// The same picture without the layers in `hidden`, as if they were switched off.
-fn composite_without(
+fn is_layer_in_folder(doc: &Document, layer: &LayerNode, folder_id: &str) -> bool {
+    let mut cur = layer.meta.parent_id.as_deref();
+    let mut depth = 0usize;
+    while let Some(pid) = cur {
+        if pid == folder_id {
+            return true;
+        }
+        if depth > 64 {
+            break;
+        }
+        depth += 1;
+        cur = doc.layer(pid).and_then(|p| p.meta.parent_id.as_deref());
+    }
+    false
+}
+
+fn is_effectively_shown(doc: &Document, id: &str, hidden: &[LayerId]) -> bool {
+    if !doc.is_layer_effectively_visible(id) {
+        return false;
+    }
+    if hidden.is_empty() {
+        return true;
+    }
+    let mut cur = Some(id);
+    for _ in 0..=doc.layers.len() {
+        let Some(cid) = cur else {
+            break;
+        };
+        if hidden.iter().any(|h| h == cid) {
+            return false;
+        }
+        cur = doc.layer(cid).and_then(|l| l.meta.parent_id.as_deref());
+    }
+    true
+}
+
+#[inline]
+fn is_compositable_boundary_layer(layer: &LayerNode) -> bool {
+    layer.meta.layer_type.has_tiles() || layer.meta.layer_type == LayerType::Adjustment
+}
+
+/// One shared boundary resolver used by Magic Wand, Bucket Fill, Enclose & Fill, and Paint Unfilled.
+/// Answers "which layers bound this?" with identical visibility, Reference-folder inheritance,
+/// folder expansion, and no-fallback error rules across all four tools.
+pub fn resolve_boundary_layers(
+    doc: &Document,
+    source: &BoundarySource<'_>,
+    hidden: &[LayerId],
+) -> Result<Vec<LayerId>, String> {
+    match *source {
+        BoundarySource::Active(id) => {
+            let node = doc
+                .layer(id)
+                .ok_or_else(|| format!("Layer not found: {id}"))?;
+            if node.meta.layer_type.is_folder_like() {
+                let ids: Vec<LayerId> = doc
+                    .layers
+                    .iter()
+                    .filter(|l| {
+                        is_compositable_boundary_layer(l)
+                            && is_layer_in_folder(doc, l, id)
+                            && is_effectively_shown(doc, &l.meta.id, hidden)
+                    })
+                    .map(|l| l.meta.id.clone())
+                    .collect();
+                Ok(ids)
+            } else {
+                Ok(vec![id.to_string()])
+            }
+        }
+        BoundarySource::AllVisible => Ok(doc
+            .layers
+            .iter()
+            .filter(|l| {
+                is_compositable_boundary_layer(l)
+                    && is_effectively_shown(doc, &l.meta.id, hidden)
+            })
+            .map(|l| l.meta.id.clone())
+            .collect()),
+        BoundarySource::Reference => {
+            let ids: Vec<LayerId> = doc
+                .layers
+                .iter()
+                .filter(|l| {
+                    is_compositable_boundary_layer(l)
+                        && is_effectively_shown(doc, &l.meta.id, hidden)
+                        && is_layer_or_ancestor_reference(doc, l)
+                })
+                .map(|l| l.meta.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return Err(NO_REFERENCE_LAYER_ERROR.to_string());
+            }
+            Ok(ids)
+        }
+        BoundarySource::LayerOrFolder(id) => {
+            let node = doc
+                .layer(id)
+                .ok_or_else(|| format!("Boundary layer not found: {id}"))?;
+            if node.meta.layer_type.is_folder_like() {
+                let ids: Vec<LayerId> = doc
+                    .layers
+                    .iter()
+                    .filter(|l| {
+                        is_compositable_boundary_layer(l)
+                            && is_layer_in_folder(doc, l, id)
+                            && is_effectively_shown(doc, &l.meta.id, hidden)
+                    })
+                    .map(|l| l.meta.id.clone())
+                    .collect();
+                if ids.is_empty() {
+                    return Err(format!(
+                        "Boundary folder '{}' has no visible layers to sample. Show a layer inside it or choose another boundary.",
+                        node.meta.name
+                    ));
+                }
+                Ok(ids)
+            } else {
+                Ok(vec![id.to_string()])
+            }
+        }
+        BoundarySource::Selected(selected_ids) => {
+            let mut matched: HashSet<&str> = HashSet::new();
+            for sid in selected_ids {
+                let Some(node) = doc.layer(sid) else {
+                    continue;
+                };
+                if node.meta.layer_type.is_folder_like() {
+                    for l in &doc.layers {
+                        if is_compositable_boundary_layer(l)
+                            && is_layer_in_folder(doc, l, sid)
+                            && is_effectively_shown(doc, &l.meta.id, hidden)
+                        {
+                            matched.insert(l.meta.id.as_str());
+                        }
+                    }
+                } else if is_compositable_boundary_layer(node)
+                    && is_effectively_shown(doc, sid, hidden)
+                {
+                    matched.insert(node.meta.id.as_str());
+                }
+            }
+            let ids: Vec<LayerId> = doc
+                .layers
+                .iter()
+                .filter(|l| matched.contains(l.meta.id.as_str()))
+                .map(|l| l.meta.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return Err(NO_SELECTED_BOUNDARY_LAYER_ERROR.to_string());
+            }
+            Ok(ids)
+        }
+    }
+}
+
+/// Opacity of `layer_id` inside the layer or folder picked as the boundary (`picked`: named,
+/// marked Reference or selected). How faint that one is shown does not matter: a sketch turned
+/// down to 20% still has the same lines. At 0 it is hidden. With nothing picked it is the opacity
+/// on screen.
+fn boundary_opacity(doc: &Document, layer_id: &str, picked: &dyn Fn(&LayerNode) -> bool) -> f32 {
+    let on_screen = doc.effective_opacity(layer_id);
+    if on_screen <= 0.001 {
+        return on_screen;
+    }
+    let mut alpha = 1.0f32;
+    let mut inside = on_screen;
+    let mut cur = doc.layer(layer_id);
+    for _ in 0..=doc.layers.len() {
+        let Some(node) = cur else { break };
+        if picked(node) {
+            inside = alpha;
+        }
+        alpha *= node.meta.opacity.clamp(0.0, 1.0);
+        cur = node.meta.parent_id.as_deref().and_then(|id| doc.layer(id));
+    }
+    inside
+}
+
+/// `root` is the layer or folder named as the boundary, if one was.
+fn composite_layer_subset(
     doc: &Document,
     rect: RectI32,
-    filter: CompositeLayerFilter,
-    hidden: &[LayerId],
+    included_ids: &[LayerId],
+    root: Option<&str>,
+    picked: &dyn Fn(&LayerNode) -> bool,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<Vec<u8>, String> {
-    let shown = |id: &str| doc.is_layer_effectively_visible(id) && !hidden.iter().any(|h| h == id);
     let px_count = (rect.width as usize) * (rect.height as usize);
     let mut out = vec![0u8; px_count * 4];
-    if px_count == 0 {
+    if px_count == 0 || included_ids.is_empty() {
         return Ok(out);
     }
 
-    let eff_filter = if filter == CompositeLayerFilter::ReferenceOnly {
-        let any_ref = doc.layers.iter().any(|l| {
-            (l.meta.layer_type.has_tiles() || l.meta.layer_type == LayerType::Adjustment)
-                && shown(&l.meta.id)
-                && is_layer_or_ancestor_reference(doc, l)
-        });
-        if any_ref {
-            CompositeLayerFilter::ReferenceOnly
-        } else {
-            CompositeLayerFilter::AllVisible
+    if let Some(layer) = root.and_then(|id| doc.layer(id)).filter(|l| !l.meta.layer_type.is_folder_like()) {
+        if !layer.meta.layer_type.has_tiles() || layer.grid.tiles.is_empty() {
+            return Ok(out);
         }
-    } else {
-        CompositeLayerFilter::AllVisible
-    };
+        let mut src = layer.grid.read_rgba8_rect(rect, false, scratch)?;
+        apply_expression_and_tint_rect(&mut src, layer);
+        apply_layer_and_ancestor_masks_rect(doc, layer, rect, &mut src, true, scratch)?;
+        return Ok(src);
+    }
+
+    let include_set: HashSet<&str> = included_ids.iter().map(String::as_str).collect();
 
     struct PendingClipUnit {
         rgba: Vec<u8>,
@@ -437,17 +614,16 @@ fn composite_without(
             continue;
         }
         let is_clipped = layer.meta.clipped.unwrap_or(false);
-        let in_filter = eff_filter == CompositeLayerFilter::AllVisible
-            || is_layer_or_ancestor_reference(doc, layer);
+        let in_filter = include_set.contains(layer.meta.id.as_str());
 
         if !is_clipped {
             if let Some(unit) = pending_unit.take() {
                 compositor_cpu::blend_rgba8_over(&mut out, &unit.rgba, unit.opacity, unit.blend_mode);
             }
-            if !in_filter || !shown(&layer.meta.id) {
+            if !in_filter {
                 continue;
             }
-            let eff_op = doc.effective_opacity(&layer.meta.id);
+            let eff_op = boundary_opacity(doc, &layer.meta.id, picked);
             if eff_op <= 0.001 {
                 continue;
             }
@@ -487,11 +663,9 @@ fn composite_without(
             if unit.parent_id != layer.meta.parent_id {
                 continue;
             }
-            if !in_filter || !shown(&layer.meta.id) {
+            if !in_filter {
                 continue;
             }
-            // Enclosing folder opacity is already included in `unit.opacity`, so apply the
-            // clipped layer's own opacity inside the isolated clipping unit.
             let rel_op = layer.meta.opacity.clamp(0.0, 1.0);
             if rel_op <= 0.001 {
                 continue;
@@ -523,39 +697,64 @@ fn composite_without(
     Ok(out)
 }
 
-fn build_reference_rgba(
+/// Resolves `source` via `resolve_boundary_layers` and composites those exact layers into `rect`
+/// honoring masks, ancestor folder masks, clipping groups, opacity, adjustment layers, blend modes,
+/// expression color, and layer color tint identically for Wand and all Fill tools.
+pub fn build_boundary_rgba(
     doc: &Document,
-    target_layer_id: &str,
-    refer_mode: FillReferMode,
+    source: &BoundarySource<'_>,
     rect: RectI32,
     hidden: &[LayerId],
     scratch: Option<&dyn ScratchBackend>,
-) -> Result<Vec<u8>, String> {
-    match refer_mode {
-        FillReferMode::ReferActive => {
-            let layer = doc
-                .layer(target_layer_id)
-                .ok_or_else(|| format!("Layer not found: {target_layer_id}"))?;
-            let mut src = layer.grid.read_rgba8_rect(rect, false, scratch)?;
-            apply_expression_and_tint_rect(&mut src, layer);
-            apply_layer_mask_to_rgba(layer, rect, &mut src, scratch)?;
-            Ok(src)
-        }
-        FillReferMode::ReferReference => composite_without(
-            doc,
-            rect,
-            CompositeLayerFilter::ReferenceOnly,
-            hidden,
-            scratch,
-        ),
-        FillReferMode::ReferAll => composite_without(
-            doc,
-            rect,
-            CompositeLayerFilter::AllVisible,
-            hidden,
-            scratch,
-        ),
+) -> Result<(Vec<u8>, Vec<LayerId>), String> {
+    let ids = resolve_boundary_layers(doc, source, hidden)?;
+    let root = match *source {
+        BoundarySource::Active(id) | BoundarySource::LayerOrFolder(id) => Some(id),
+        _ => None,
+    };
+    let picked = |l: &LayerNode| match *source {
+        BoundarySource::Active(id) | BoundarySource::LayerOrFolder(id) => l.meta.id == id,
+        BoundarySource::Reference => l.meta.is_reference.unwrap_or(false),
+        BoundarySource::Selected(chosen) => chosen.contains(&l.meta.id),
+        BoundarySource::AllVisible => false,
+    };
+    let rgba = composite_layer_subset(doc, rect, &ids, root, &picked, scratch)?;
+    Ok((rgba, ids))
+}
+
+fn fill_boundary_source<'a>(
+    target_layer_id: &'a str,
+    refer_mode: FillReferMode,
+    boundary_layer_id: Option<&'a str>,
+    selected_layer_ids: &'a [LayerId],
+) -> BoundarySource<'a> {
+    if let Some(bid) = boundary_layer_id {
+        return BoundarySource::LayerOrFolder(bid);
     }
+    match refer_mode {
+        FillReferMode::ReferActive => BoundarySource::Active(target_layer_id),
+        FillReferMode::ReferAll => BoundarySource::AllVisible,
+        FillReferMode::ReferReference => BoundarySource::Reference,
+        FillReferMode::ReferSelected => BoundarySource::Selected(selected_layer_ids),
+    }
+}
+
+/// Full-fidelity CPU document rect compositor matching the DX12 compositor stack:
+/// honors `doc.effective_opacity`, layer & ancestor folder masks, `clipped` (`source-atop`
+/// clipping groups so clipped layers never bleed outside base alpha), Adjustment layers
+/// (`Curves`/`Levels`/`GradientMap`/`ColorBalance` via `compositor_cpu::CompiledAdjustment`),
+/// `ExpressionColor`, and CSP two-tone Layer Color tint!
+pub(crate) fn composite_document_rect_rgba(
+    doc: &Document,
+    rect: RectI32,
+    filter: CompositeLayerFilter,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<Vec<u8>, String> {
+    let source = match filter {
+        CompositeLayerFilter::AllVisible => BoundarySource::AllVisible,
+    };
+    let (rgba, _) = build_boundary_rgba(doc, &source, rect, &[], scratch)?;
+    Ok(rgba)
 }
 
 fn apply_layer_mask_to_rgba(
@@ -585,7 +784,7 @@ fn morph_close_box(barrier: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8>
 }
 
 /// 45° diamond / diagonal closing used by Smart Line Fill so diagonal lineart gaps bridge cleanly!
-fn morph_close_isotropic(barrier: &[u8], w: usize, h: usize, gap: usize) -> Vec<u8> {
+pub(crate) fn morph_close_isotropic(barrier: &[u8], w: usize, h: usize, gap: usize) -> Vec<u8> {
     if gap == 0 {
         return barrier.to_vec();
     }
@@ -730,7 +929,7 @@ fn erode_1d_vert(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
 /// - `scale > 0`: expands `mask` into barrier pixels (stopping strictly at the medial skeleton /
 ///   outer edge of thin lineart so ink never bleeds through onto the far side!).
 /// - `scale < 0`: shrinks `mask` by `|scale|` pixels via morphological erosion.
-fn apply_area_scale(mask: &mut [u8], barrier: &[u8], w: usize, h: usize, scale: i32) {
+pub(crate) fn apply_area_scale(mask: &mut [u8], barrier: &[u8], w: usize, h: usize, scale: i32) {
     let s = scale.clamp(-20, 20);
     if s == 0 {
         return;
@@ -1115,9 +1314,110 @@ fn binary_mask_to_coverage(
 // 1. Direct Rust Flood Fill (`refer-all`, `refer-active`, `refer-reference`)
 // ============================================================================
 
+/// V-tip recovery when closeGap is active: recovers ONLY narrow interior wedge corners
+/// completely walled in by original `barrier` pixels (touching ZERO open exterior pixels),
+/// so bridged lineart gaps NEVER leak or protrude colored nubs outside the lineart!
+pub(crate) fn recover_pinched_interior_wedges(
+    filled: &mut [u8],
+    barrier: &[u8],
+    closed_barrier: &[u8],
+    w: usize,
+    h: usize,
+    close_r: usize,
+) {
+    if close_r == 0 {
+        return;
+    }
+    let max_wedge_area = (close_r + 2) * (close_r + 2) * 8;
+    let mut visited = vec![0u8; w * h];
+    let mut comp: Vec<usize> = Vec::new();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let seed_idx = y * w + x;
+            if visited[seed_idx] != 0
+                || filled[seed_idx] != 0
+                || barrier[seed_idx] != 0
+                || closed_barrier[seed_idx] == 0
+            {
+                continue;
+            }
+            let touches_filled = filled[seed_idx - 1] != 0
+                || filled[seed_idx + 1] != 0
+                || filled[seed_idx - w] != 0
+                || filled[seed_idx + w] != 0;
+            if !touches_filled {
+                continue;
+            }
+
+            comp.clear();
+            visited[seed_idx] = 1;
+            comp.push(seed_idx);
+            let mut touches_exterior = false;
+            let mut qh = 0usize;
+            while qh < comp.len() {
+                let cur = comp[qh];
+                qh += 1;
+                let cx = cur % w;
+                let cy = cur / w;
+                if cx == 0 || cy == 0 || cx + 1 == w || cy + 1 == h {
+                    touches_exterior = true;
+                }
+                let y0 = cy.saturating_sub(1);
+                let y1 = (cy + 1).min(h - 1);
+                let x0 = cx.saturating_sub(1);
+                let x1 = (cx + 1).min(w - 1);
+                for ny in y0..=y1 {
+                    let nrow = ny * w;
+                    for nx in x0..=x1 {
+                        let ni = nrow + nx;
+                        if ni == cur {
+                            continue;
+                        }
+                        if filled[ni] == 0 && barrier[ni] == 0 && closed_barrier[ni] == 0 {
+                            touches_exterior = true;
+                        }
+                    }
+                }
+                for ni in [
+                    (cx > 0).then_some(cur.wrapping_sub(1)),
+                    (cx + 1 < w).then_some(cur + 1),
+                    (cy > 0).then_some(cur.wrapping_sub(w)),
+                    (cy + 1 < h).then_some(cur + w),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if visited[ni] == 0
+                        && filled[ni] == 0
+                        && barrier[ni] == 0
+                        && closed_barrier[ni] != 0
+                    {
+                        visited[ni] = 1;
+                        comp.push(ni);
+                    }
+                }
+            }
+            if !touches_exterior && comp.len() <= max_wedge_area {
+                for &idx in &comp {
+                    filled[idx] = 1;
+                }
+            }
+        }
+    }
+}
+
 pub fn flood_fill_document(
     doc: &mut Document,
     params: &FloodFillParams,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<FillOutcome, String> {
+    flood_fill_document_with_selected(doc, params, &[], scratch)
+}
+
+pub fn flood_fill_document_with_selected(
+    doc: &mut Document,
+    params: &FloodFillParams,
+    selected_layer_ids: &[LayerId],
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<FillOutcome, String> {
     let w = doc.dimensions.width as usize;
@@ -1151,14 +1451,14 @@ pub fn flood_fill_document(
         }
     }
 
-    let ref_rgba = match params.boundary_layer_id.as_deref() {
-        Some(lines) => {
-            build_reference_rgba(doc, lines, FillReferMode::ReferActive, full_rect, &[], scratch)?
-        }
-        None => build_reference_rgba(
-            doc, &layer_id, params.refer_mode, full_rect, &params.hidden_layer_ids, scratch,
-        )?,
-    };
+    let source = fill_boundary_source(
+        &layer_id,
+        params.refer_mode,
+        params.boundary_layer_id.as_deref(),
+        selected_layer_ids,
+    );
+    let (ref_rgba, _) =
+        build_boundary_rgba(doc, &source, full_rect, &params.hidden_layer_ids, scratch)?;
     let sx = params.x as usize;
     let sy = params.y as usize;
     let seed_off = (sy * w + sx) * 4;
@@ -1280,87 +1580,7 @@ pub fn flood_fill_document(
     // V-tip recovery when closeGap is active: recover ONLY narrow interior wedge corners
     // completely walled in by original `barrier` pixels (touching ZERO open exterior pixels),
     // so bridged lineart gaps NEVER leak or protrude colored nubs outside the lineart!
-    if close_r > 0 {
-        let max_wedge_area = (close_r + 2) * (close_r + 2) * 8;
-        let mut visited = vec![0u8; w * h];
-        let mut comp: Vec<usize> = Vec::new();
-        for y in 1..h.saturating_sub(1) {
-            for x in 1..w.saturating_sub(1) {
-                let seed_idx = y * w + x;
-                if visited[seed_idx] != 0
-                    || filled[seed_idx] != 0
-                    || barrier[seed_idx] != 0
-                    || closed_barrier[seed_idx] == 0
-                {
-                    continue;
-                }
-                let touches_filled = filled[seed_idx - 1] != 0
-                    || filled[seed_idx + 1] != 0
-                    || filled[seed_idx - w] != 0
-                    || filled[seed_idx + w] != 0;
-                if !touches_filled {
-                    continue;
-                }
-
-                // Collect the entire connected pinched component `(barrier==0 && closed_barrier!=0)`
-                comp.clear();
-                visited[seed_idx] = 1;
-                comp.push(seed_idx);
-                let mut touches_exterior = false;
-                let mut qh = 0usize;
-                while qh < comp.len() {
-                    let cur = comp[qh];
-                    qh += 1;
-                    let cx = cur % w;
-                    let cy = cur / w;
-                    if cx == 0 || cy == 0 || cx + 1 == w || cy + 1 == h {
-                        touches_exterior = true;
-                    }
-                    // Check all 8 neighbors for any open exterior pixel (unfilled & unclosed)
-                    let y0 = cy.saturating_sub(1);
-                    let y1 = (cy + 1).min(h - 1);
-                    let x0 = cx.saturating_sub(1);
-                    let x1 = (cx + 1).min(w - 1);
-                    for ny in y0..=y1 {
-                        let nrow = ny * w;
-                        for nx in x0..=x1 {
-                            let ni = nrow + nx;
-                            if ni == cur {
-                                continue;
-                            }
-                            if filled[ni] == 0 && barrier[ni] == 0 && closed_barrier[ni] == 0 {
-                                touches_exterior = true;
-                            }
-                        }
-                    }
-                    // Expand 4-connected pinched component
-                    for ni in [
-                        (cx > 0).then_some(cur.wrapping_sub(1)),
-                        (cx + 1 < w).then_some(cur + 1),
-                        (cy > 0).then_some(cur.wrapping_sub(w)),
-                        (cy + 1 < h).then_some(cur + w),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        if visited[ni] == 0
-                            && filled[ni] == 0
-                            && barrier[ni] == 0
-                            && closed_barrier[ni] != 0
-                        {
-                            visited[ni] = 1;
-                            comp.push(ni);
-                        }
-                    }
-                }
-                if !touches_exterior && comp.len() <= max_wedge_area {
-                    for &idx in &comp {
-                        filled[idx] = 1;
-                    }
-                }
-            }
-        }
-    }
+    recover_pinched_interior_wedges(&mut filled, &barrier, &closed_barrier, w, h, close_r);
 
     // Centerline-guarded Area Scaling (-20..+20px)
     if params.area_scale != 0 {
@@ -1535,31 +1755,18 @@ pub fn lasso_fill_document(
 // 3. Direct Rust Smart Line Fill: `enclose-and-fill` & `paint-unfilled`
 // ============================================================================
 
-/// Infers whether `doc` has a visible opaque solid Background layer that contributes to `refer_mode`.
+/// Infers whether `doc` has a visible opaque solid Background layer that is part of `boundary_ids`.
 fn infer_doc_background_rgb(
     doc: &Document,
-    refer_mode: FillReferMode,
+    boundary_ids: &[LayerId],
     scratch: Option<&dyn ScratchBackend>,
 ) -> Option<[u8; 3]> {
-    if refer_mode == FillReferMode::ReferActive {
-        return None;
-    }
     let bg_layer = doc.layers.iter().rev().find(|l| {
         Document::is_background_layer_id(&l.meta.id)
             && l.meta.layer_type.has_tiles()
-            && doc.is_layer_effectively_visible(&l.meta.id)
+            && boundary_ids.iter().any(|id| id == &l.meta.id)
             && doc.effective_opacity(&l.meta.id) > 0.95
     })?;
-    if refer_mode == FillReferMode::ReferReference {
-        let any_ref = doc.layers.iter().any(|l| {
-            l.meta.layer_type.has_tiles()
-                && doc.is_layer_effectively_visible(&l.meta.id)
-                && is_layer_or_ancestor_reference(doc, l)
-        });
-        if any_ref && !is_layer_or_ancestor_reference(doc, bg_layer) {
-            return None;
-        }
-    }
     // Sample a single representative pixel from the background layer
     let px = sample_layer_pixel_raw(bg_layer, 0, 0, scratch);
     if px[3] >= 245 {
@@ -1574,7 +1781,7 @@ fn infer_doc_background_rgb(
 #[allow(clippy::too_many_arguments)]
 fn extract_lineart_barrier_with_softness(
     doc: &Document,
-    refer_mode: FillReferMode,
+    boundary_ids: &[LayerId],
     ref_rgba: &[u8],
     w: usize,
     h: usize,
@@ -1582,7 +1789,7 @@ fn extract_lineart_barrier_with_softness(
     anti_alias: bool,
     scratch: Option<&dyn ScratchBackend>,
 ) -> (Vec<u8>, Vec<u8>) {
-    let doc_bg_rgb = infer_doc_background_rgb(doc, refer_mode, scratch);
+    let doc_bg_rgb = infer_doc_background_rgb(doc, boundary_ids, scratch);
     let mut transparent_cnt = 0usize;
     let mut opaque_cnt = 0usize;
     let mut total_border = 0usize;
@@ -1754,6 +1961,16 @@ pub fn enclose_and_fill_document(
     params: &EncloseFillParams,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<FillOutcome, String> {
+    enclose_and_fill_document_with_boundary(doc, params, None, &[], scratch)
+}
+
+pub fn enclose_and_fill_document_with_boundary(
+    doc: &mut Document,
+    params: &EncloseFillParams,
+    boundary_layer_id: Option<&str>,
+    selected_layer_ids: &[LayerId],
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<FillOutcome, String> {
     if params.points.len() < 3 {
         return Ok(FillOutcome {
             modified: false,
@@ -1801,12 +2018,17 @@ pub fn enclose_and_fill_document(
     let w = work_rect.width as usize;
     let h = work_rect.height as usize;
     let poly_cov = rasterize_polygon_coverage(&params.points, work_rect, false);
-    let ref_rgba = build_reference_rgba(
-        doc, &layer_id, params.refer_mode, work_rect, &params.hidden_layer_ids, scratch,
-    )?;
+    let source = fill_boundary_source(
+        &layer_id,
+        params.refer_mode,
+        boundary_layer_id,
+        selected_layer_ids,
+    );
+    let (ref_rgba, boundary_ids) =
+        build_boundary_rgba(doc, &source, work_rect, &params.hidden_layer_ids, scratch)?;
     let (barrier, edge_softness) = extract_lineart_barrier_with_softness(
         doc,
-        params.refer_mode,
+        &boundary_ids,
         &ref_rgba,
         w,
         h,
@@ -1912,6 +2134,16 @@ pub fn paint_unfilled_document(
     params: &PaintUnfilledParams,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<FillOutcome, String> {
+    paint_unfilled_document_with_boundary(doc, params, None, &[], scratch)
+}
+
+pub fn paint_unfilled_document_with_boundary(
+    doc: &mut Document,
+    params: &PaintUnfilledParams,
+    boundary_layer_id: Option<&str>,
+    selected_layer_ids: &[LayerId],
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<FillOutcome, String> {
     if params.points.is_empty() {
         return Ok(FillOutcome {
             modified: false,
@@ -2004,9 +2236,14 @@ pub fn paint_unfilled_document(
             }
         });
 
-    let ref_rgba = build_reference_rgba(
-        doc, &layer_id, params.refer_mode, work_rect, &params.hidden_layer_ids, scratch,
-    )?;
+    let source = fill_boundary_source(
+        &layer_id,
+        params.refer_mode,
+        boundary_layer_id,
+        selected_layer_ids,
+    );
+    let (ref_rgba, boundary_ids) =
+        build_boundary_rgba(doc, &source, work_rect, &params.hidden_layer_ids, scratch)?;
     let active_rgba = doc
         .layer(&layer_id)
         .ok_or_else(|| format!("Layer not found: {layer_id}"))?
@@ -2016,7 +2253,7 @@ pub fn paint_unfilled_document(
     // Barrier = reference lineart OR already-painted target layer pixels
     let (mut barrier, edge_softness) = extract_lineart_barrier_with_softness(
         doc,
-        params.refer_mode,
+        &boundary_ids,
         &ref_rgba,
         w,
         h,

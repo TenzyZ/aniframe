@@ -7,7 +7,10 @@ export type DockPanelId =
   | 'tool-property'
   | 'brush-size'
   | 'navigator'
+  | 'second-view'
   | 'sub-view'
+  | 'video-reference'
+  | 'library'
   | 'studio-3d'
   | 'info'
   | 'color'
@@ -369,7 +372,10 @@ export const ALL_DOCK_PANEL_IDS: DockPanelId[] = [
   'tool-property',
   'brush-size',
   'navigator',
+  'second-view',
   'sub-view',
+  'video-reference',
+  'library',
   'studio-3d',
   'info',
   'color',
@@ -443,6 +449,18 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatHeight: 250,
     minFloatHeight: 170,
   },
+  'second-view': {
+    id: 'second-view',
+    title: 'Second View',
+    shortTitle: 'View 2',
+    defaultSide: 'right',
+    defaultWidth: 264,
+    minWidth: 176,
+    maxWidth: 640,
+    defaultFloatWidth: 380,
+    defaultFloatHeight: 360,
+    minFloatHeight: 180,
+  },
   'sub-view': {
     id: 'sub-view',
     title: 'References',
@@ -454,6 +472,30 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatWidth: 360,
     defaultFloatHeight: 380,
     minFloatHeight: 180,
+  },
+  'video-reference': {
+    id: 'video-reference',
+    title: 'Video Reference',
+    shortTitle: 'Video',
+    defaultSide: 'right',
+    defaultWidth: 264,
+    minWidth: 200,
+    maxWidth: 640,
+    defaultFloatWidth: 420,
+    defaultFloatHeight: 380,
+    minFloatHeight: 220,
+  },
+  library: {
+    id: 'library',
+    title: 'Library',
+    shortTitle: 'Library',
+    defaultSide: 'right',
+    defaultWidth: 264,
+    minWidth: 200,
+    maxWidth: 520,
+    defaultFloatWidth: 340,
+    defaultFloatHeight: 440,
+    minFloatHeight: 220,
   },
   'studio-3d': {
     id: 'studio-3d',

@@ -121,7 +121,7 @@ export const lineTraceTools: McpTool[] = [
     name: 'line_trace',
     title: 'Trace into editable lines',
     description:
-      'Trace ink into editable vector lines and filled shapes. crop and lengths are source pixels.',
+      "Trace ink to vector strokes. On references/pictures: Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,

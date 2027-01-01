@@ -36,13 +36,31 @@ impl HitTestState {
         true
     }
 
+    /// Common policy check shared by main-viewport and second-view stroke capture:
+    /// canvas must be visible, no modal open, workspace not being dragged, native strokes
+    /// enabled, and the active tool must be a native stroke tool.
+    #[inline]
+    pub fn can_capture_stroke_policy(&self) -> bool {
+        self.visible
+            && !self.policy.modal_open
+            && !self.policy.workspace_interacting
+            && self.policy.native_stroke_enabled
+            && self.policy.active_tool.is_native_stroke_tool()
+    }
+
     /// Returns `true` if a stylus/pointer-down at `(phys_x, phys_y)` should be captured
     /// natively by `ink-engine` for zero-IPC brush/eraser rendering.
     #[inline]
     pub fn should_capture_native_stroke(&self, phys_x: f32, phys_y: f32) -> bool {
-        self.policy.native_stroke_enabled
-            && self.policy.active_tool.is_native_stroke_tool()
-            && self.is_unoccluded_canvas_point(phys_x, phys_y)
+        self.can_capture_stroke_policy() && self.is_unoccluded_canvas_point(phys_x, phys_y)
+    }
+
+    /// Returns `true` if a document-space second-view stroke (`INPUT_BACKEND_SECOND_VIEW`)
+    /// may start: enforces the common stroke policy without requiring the pointer to lie
+    /// inside the unoccluded main viewport.
+    #[inline]
+    pub fn should_capture_view_stroke(&self) -> bool {
+        self.can_capture_stroke_policy()
     }
 
     /// Returns `true` if a navigation wheel/drag event at `(phys_x, phys_y)` should
@@ -145,6 +163,11 @@ impl SharedHitTest {
     }
 
     #[inline]
+    pub fn should_capture_view_stroke(&self) -> bool {
+        self.with_active_state(|g| g.should_capture_view_stroke())
+    }
+
+    #[inline]
     pub fn should_capture_native_nav(&self, phys_x: f32, phys_y: f32) -> bool {
         self.with_active_state(|g| g.should_capture_native_nav(phys_x, phys_y))
     }
@@ -175,6 +198,11 @@ impl SharedHitTest {
     #[inline]
     pub fn try_should_capture_native_stroke(&self, phys_x: f32, phys_y: f32) -> bool {
         self.with_active_state(|g| g.should_capture_native_stroke(phys_x, phys_y))
+    }
+
+    #[inline]
+    pub fn try_should_capture_view_stroke(&self) -> bool {
+        self.with_active_state(|g| g.should_capture_view_stroke())
     }
 
     /// Single lock-free read returning `(is_unoccluded_canvas, should_capture_native_stroke)`
@@ -260,5 +288,35 @@ mod tests {
         });
         assert!(!ht.should_capture_native_stroke(600.0, 400.0));
         assert!(!ht.should_capture_native_nav(600.0, 400.0));
+        assert!(!ht.should_capture_view_stroke());
+
+        // Second view ignores occlusion rects and viewport bounds, but honors policy flags
+        ht.set_policy(InteractionPolicy {
+            active_tool: NativeToolKind::Brush,
+            native_stroke_enabled: true,
+            modal_open: false,
+            workspace_interacting: false,
+            ..Default::default()
+        });
+        assert!(ht.should_capture_view_stroke());
+        assert!(ht.try_should_capture_view_stroke());
+
+        // Workspace drag blocks second-view strokes
+        ht.set_policy(InteractionPolicy {
+            active_tool: NativeToolKind::Brush,
+            native_stroke_enabled: true,
+            workspace_interacting: true,
+            ..Default::default()
+        });
+        assert!(!ht.should_capture_view_stroke());
+
+        // Hidden canvas blocks second-view strokes
+        ht.set_policy(InteractionPolicy {
+            active_tool: NativeToolKind::Brush,
+            native_stroke_enabled: true,
+            ..Default::default()
+        });
+        ht.set_visible(false);
+        assert!(!ht.should_capture_view_stroke());
     }
 }

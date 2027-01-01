@@ -25,7 +25,9 @@ import {
   Search,
   X,
   Compass,
+  Columns2,
   Images,
+  FolderOpen,
   Box,
   Info,
   Layers,
@@ -43,6 +45,7 @@ import {
   MousePointer2,
   Droplets,
   Menu,
+  Clapperboard,
 } from 'lucide-react';
 import { CspBrush, MenuItem, MenuSection, ToolType, isPaintTool } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -261,8 +264,14 @@ function renderPanelIcon(panelId: QuickAccessPanelTargetId): React.ReactNode {
       return <Scaling className={cls} />;
     case 'navigator':
       return <Compass className={cls} />;
+    case 'second-view':
+      return <Columns2 className={cls} />;
     case 'sub-view':
       return <Images className={cls} />;
+    case 'video-reference':
+      return <Clapperboard className={cls} />;
+    case 'library':
+      return <FolderOpen className={cls} />;
     case 'studio-3d':
       return <Box className={cls} />;
     case 'info':

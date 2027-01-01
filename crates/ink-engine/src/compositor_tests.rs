@@ -1199,6 +1199,221 @@ fn test_gpu_adjustment_layers_all_4_types() {
 }
 
 #[test]
+fn test_live_adjustments_5_new_types_cpu_gpu_direct_parity_and_ink() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+    use crate::io::ink_format::{parse_ink_document, serialize_ink_document};
+    use crate::tools::filters::{apply_tonal_rgba8, TonalSpec};
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let mut renderer = try_headless_renderer(64, 64);
+
+    let samples: [[u8; 4]; 5] = [
+        [200, 90, 40, 255],
+        [40, 180, 120, 255],
+        [128, 128, 128, 255],
+        [30, 50, 210, 255],
+        [240, 220, 190, 255],
+    ];
+
+    let cases: Vec<(&str, serde_json::Value, TonalSpec)> = vec![
+        (
+            "brightness-contrast",
+            serde_json::json!({ "type": "brightness-contrast", "brightness": 22, "contrast": 35 }),
+            TonalSpec::BrightnessContrast { brightness: 22.0, contrast: 35.0 },
+        ),
+        (
+            "hue-saturation",
+            serde_json::json!({ "type": "hue-saturation", "hue": 65, "saturation": 35, "lightness": -15 }),
+            TonalSpec::HueSaturation { hue: 65.0, saturation: 35.0, luminosity: -15.0 },
+        ),
+        (
+            "posterize",
+            serde_json::json!({ "type": "posterize", "levels": 5 }),
+            TonalSpec::Posterization { levels: 5 },
+        ),
+        (
+            "invert",
+            serde_json::json!({ "type": "invert" }),
+            TonalSpec::ReverseGradient,
+        ),
+        (
+            "threshold",
+            serde_json::json!({ "type": "threshold", "threshold": 120 }),
+            TonalSpec::Binarization { threshold: 120 },
+        ),
+    ];
+
+    for (name, adj_json, direct_spec) in &cases {
+        // Must parse & compile for CPU
+        assert!(
+            parse_adjustment_data(adj_json).is_some(),
+            "parse_adjustment_data returned None for {name}"
+        );
+        let mut adj_meta = LayerNodeMeta::new_raster("adj", *name);
+        adj_meta.layer_type = LayerType::Adjustment;
+        adj_meta.adjustment_data = Some(adj_json.clone());
+        let compiled = CompiledAdjustment::from_meta(&adj_meta)
+            .unwrap_or_else(|| panic!("CompiledAdjustment::from_meta returned None for {name}"));
+
+        // Verify CPU parity with direct tonal operation across all sample pixels
+        let mut cpu_tile = vec![0u8; samples.len() * 4];
+        let mut direct_src = vec![0u8; samples.len() * 4];
+        for (i, px) in samples.iter().enumerate() {
+            cpu_tile[i * 4..i * 4 + 4].copy_from_slice(px);
+            direct_src[i * 4..i * 4 + 4].copy_from_slice(px);
+        }
+        let direct_out = apply_tonal_rgba8(&direct_src, samples.len(), 1, direct_spec);
+        compiled.apply_to_tile(&mut cpu_tile, 1.0, BlendMode::Normal, None, None);
+
+        for (i, px) in samples.iter().enumerate() {
+            let c = &cpu_tile[i * 4..i * 4 + 4];
+            let d = &direct_out[i * 4..i * 4 + 4];
+            for ch in 0..4 {
+                assert!(
+                    (c[ch] as i32 - d[ch] as i32).abs() <= 1,
+                    "{name} CPU vs direct mismatch on {px:?} ch={ch}: cpu={c:?} direct={d:?}"
+                );
+            }
+        }
+
+        // Verify GPU parity + non-destructive source preservation + .ink round-trip
+        let mut doc = make_empty_doc(&format!("doc-{name}"), 32, 32);
+        let base_px = samples[0];
+        let base = LayerNodeMeta::new_raster("base", "Base");
+        doc.layers.push(LayerNode {
+            meta: adj_meta.clone(),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        doc.layers.push(LayerNode {
+            meta: base,
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "base", RectI32::new(0, 0, 32, 32), base_px);
+
+        if let Some(ref mut r) = renderer {
+            let (w, _, rgba) = r
+                .render_document_flattened(&doc, None, &FlattenOptions::default())
+                .unwrap();
+            let gpu_px = pixel_at(&rgba, w, 16, 16);
+            let direct_px = &direct_out[0..4];
+            for ch in 0..4 {
+                assert!(
+                    (gpu_px[ch] as i32 - direct_px[ch] as i32).abs() <= 2,
+                    "{name} GPU vs direct mismatch: gpu={gpu_px:?} direct={direct_px:?}"
+                );
+            }
+
+            // Hiding adjustment restores original base pixel; source layer untouched
+            doc.layers[0].meta.visible = false;
+            let (w2, _, hidden_rgba) = r
+                .render_document_flattened(&doc, None, &FlattenOptions::default())
+                .unwrap();
+            assert_eq!(pixel_at(&hidden_rgba, w2, 16, 16), base_px);
+            doc.layers[0].meta.visible = true;
+        }
+
+        // .ink save & reload round-trip preserves adjustmentData and leaves source untouched
+        let saved = serialize_ink_document(&doc, 1, None).expect("serialize_ink_document");
+        let reopened = parse_ink_document(&saved.bytes, "reopened", "Reopened", 10)
+            .expect("parse_ink_document");
+        assert_eq!(reopened.layers.len(), 2);
+        assert_eq!(reopened.layers[0].meta.layer_type, LayerType::Adjustment);
+        assert_eq!(reopened.layers[0].meta.adjustment_data.as_ref(), Some(adj_json));
+        let src_read = reopened.layers[1]
+            .grid
+            .read_rgba8_rect(RectI32::new(16, 16, 1, 1), false, None)
+            .unwrap();
+        assert_eq!(&src_read[..4], &base_px);
+    }
+
+    // Older Aniframe compatibility: unknown adjustment type parses as None (safe no-op, no crash)
+    let unknown = serde_json::json!({ "type": "future-adjustment-2099", "amount": 50 });
+    assert!(parse_adjustment_data(&unknown).is_none());
+}
+
+#[test]
+fn test_mask_from_layer_and_selection_on_folder_and_apply_mask() {
+    use crate::selection::{SelectionCombineMode, SparseSelectionMask};
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let mut renderer = try_headless_renderer(64, 64);
+
+    let mut doc = make_empty_doc("doc-mask-from", 32, 32);
+    let folder = LayerNodeMeta::new_folder("folder", "Flats");
+    let mut child = LayerNodeMeta::new_raster("child", "Paint");
+    child.parent_id = Some("folder".to_string());
+    let base = LayerNodeMeta::new_raster("base", "Base");
+    doc.layers.push(LayerNode {
+        meta: folder,
+        grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+    });
+    doc.layers.push(LayerNode {
+        meta: child,
+        grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+    });
+    doc.layers.push(LayerNode {
+        meta: base,
+        grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+    });
+
+    // Paint whole canvas red inside folder child; paint only left half (0..16) on base.
+    fill_layer_rect(&mut doc, "child", RectI32::new(0, 0, 32, 32), [255, 0, 0, 255]);
+    fill_layer_rect(&mut doc, "base", RectI32::new(0, 0, 16, 32), [0, 0, 255, 255]);
+
+    // 1. Mask folder from base silhouette (single atomic history step)
+    let masked = doc
+        .add_layer_mask_from_layer("folder", "base", true, None)
+        .expect("add_layer_mask_from_layer on folder");
+    assert!(masked.has_mask);
+    assert_eq!(masked.mask_enabled, Some(true));
+
+    // Verify folder mask bytes: left half opaque (255), right half transparent (0)
+    let fmask = doc.layer("folder").unwrap().grid.read_mask8_rect(RectI32::new(0, 0, 32, 32), None).unwrap();
+    assert_eq!(fmask[8 * 32 + 4], 255);
+    assert_eq!(fmask[8 * 32 + 24], 0);
+
+    // Hide base so only the masked folder renders on GPU
+    doc.layer_mut("base").unwrap().meta.visible = false;
+    if let Some(ref mut r) = renderer {
+        let (w, _, rgba) = r
+            .render_document_flattened(&doc, None, &FlattenOptions::default())
+            .unwrap();
+        // Inside mask (x=4): red child visible; outside mask (x=24): transparent!
+        assert_eq!(pixel_at(&rgba, w, 4, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel_at(&rgba, w, 24, 8)[3], 0);
+    }
+
+    // Undo removes the folder mask in ONE step
+    let undo_change = doc.undo();
+    assert!(!undo_change.changed_layer_ids.is_empty());
+    assert!(!doc.layer("folder").unwrap().meta.has_mask);
+
+    // 2. Mask folder from active selection
+    let mut sel = SparseSelectionMask::new_empty(32, 32);
+    sel.combine_rect(
+        RectI32::new(16, 0, 16, 32),
+        &vec![255u8; 16 * 32],
+        SelectionCombineMode::Replace,
+    );
+    doc.selection = Some(sel);
+    let sel_masked = doc
+        .add_layer_mask_from_selection("folder", true, None)
+        .expect("add_layer_mask_from_selection on folder");
+    assert!(sel_masked.has_mask);
+    let smask = doc.layer("folder").unwrap().grid.read_mask8_rect(RectI32::new(0, 0, 32, 32), None).unwrap();
+    assert_eq!(smask[8 * 32 + 4], 0);
+    assert_eq!(smask[8 * 32 + 24], 255);
+
+    // 3. Apply Mask on raster layer bakes mask into alpha and removes mask
+    doc.add_layer_mask_from_selection("child", true, None).unwrap();
+    doc.remove_layer_mask("child", true, true, None).unwrap();
+    assert!(!doc.layer("child").unwrap().meta.has_mask);
+    let child_rgba = doc.layer("child").unwrap().grid.read_rgba8_rect(RectI32::new(0, 0, 32, 32), false, None).unwrap();
+    assert_eq!(child_rgba[(8 * 32 + 4) * 4 + 3], 0);
+    assert_eq!(child_rgba[(8 * 32 + 24) * 4 + 3], 255);
+}
+
+#[test]
 fn test_gpu_layer_styles_and_lru_cache_hits() {
     let _dx12_guard = crate::lock_dx12_test();
     let Some(mut renderer) = try_headless_renderer(256, 256) else {

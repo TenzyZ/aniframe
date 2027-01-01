@@ -17,7 +17,7 @@ import {
   formatZoomPercent,
 } from '../hooks/useCanvasNavigation';
 import { formatRotationDegrees } from '../utils/canvasUtils';
-import { toolStoreActions, uiStoreActions, useDocumentStore } from '../stores';
+import { toolStoreActions, uiStoreActions, useDocumentStore, useInspectStore } from '../stores';
 import { getCanvasTextureLabel } from './CanvasTexturePicker';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { ScrubSlider, ToggleSwitch } from './ui';
@@ -169,6 +169,13 @@ interface StatusBarProps {
   onToggleValueCheck?: () => void;
 }
 
+const inspectToggle = (on: boolean) =>
+  `px-1.5 py-0.5 rounded-ui-sm border text-[10px] font-medium transition-colors cursor-pointer ${
+    on
+      ? 'bg-ui-control-active border-ui-accent-border text-ui-accent hover:text-ui-primary'
+      : 'bg-ui-input border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+  }`;
+
 export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   tool,
   brushSettings,
@@ -189,6 +196,8 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
 }) => {
   const { t, tc, td } = useI18n();
   const canvasTexture = useDocumentStore((s) => s.canvasTexture);
+  const pixels = useInspectStore((s) => s.pixels);
+  const greenBacking = useInspectStore((s) => s.backing);
   const posTextRef = useRef<HTMLSpanElement>(null);
   const pressureBarRef = useRef<HTMLDivElement>(null);
   const pressureTextRef = useRef<HTMLSpanElement>(null);
@@ -875,6 +884,32 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
                 {hasOpenDocument ? formatZoomPercent(zoom) : '—'}
               </span>
             </div>
+          </>
+        )}
+
+        {/* Always shown with a drawing open: an agent can switch these, and the artist must see it. */}
+        {hasOpenDocument && (
+          <>
+            <button
+              type="button"
+              data-testid="status-sharp-pixels"
+              aria-pressed={pixels !== 'auto'}
+              onClick={() => useInspectStore.getState().setPixels(pixels === 'auto' ? 'sharp' : 'auto')}
+              className={inspectToggle(pixels !== 'auto')}
+              title={t('Show pixels with hard or smooth edges when zoomed in')}
+            >
+              {pixels === 'smooth' ? t('Smooth pixels') : t('Sharp pixels')}
+            </button>
+            <button
+              type="button"
+              data-testid="status-green-backing"
+              aria-pressed={greenBacking}
+              onClick={() => useInspectStore.getState().toggleGreenBacking()}
+              className={inspectToggle(greenBacking)}
+              title={t('Show green instead of paper to find holes in the paint')}
+            >
+              {t('Green backing')}
+            </button>
           </>
         )}
       </div>

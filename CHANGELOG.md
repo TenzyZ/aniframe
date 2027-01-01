@@ -2,6 +2,35 @@
 
 Aniframe started from Ink Studio 2.2.0. Versions 0.1 to 0.4 were private test versions. Earlier notes are in [docs/ink-studio-changelog.md](docs/ink-studio-changelog.md).
 
+## v1.0.1
+
+### Drawing and recovery
+- Find unsaved canvases under `File > Recently Closed` for seven days, even after choosing Do Not Save. If recovery fails, the canvas stays open. Retrying avoids duplicate copies, and closing a background tab leaves the active drawing alone.
+- Pin drawings on the Light Table, then move, rotate and fade each one to draw in-betweens. Pins stay out of exports and hide when their source layer disappears.
+- Draw clean lines with Solid Graphite and tapered Solid Ink. Paint backgrounds with Flat Background Gouache, Foliage Dab, Soft Cumulus and Dry Background Brush.
+- Import Photoshop `.abr` brushes, capture brush tips in colour and share layers, pictures and tips from the Library as `.inklib` files.
+- Find gaps in outlines before filling. The Magic Wand and fill tools now use the same boundaries and ignore drawings on other frames. The wand can bridge gaps and expand under outlines.
+- Make ellipse and polyline selections, create masks from layers or selections, and apply masks to folders.
+- Adjust brightness, contrast, hue, saturation, posterization, inversion and threshold with live adjustment layers. Greys stay neutral when you raise saturation.
+- Keep more adjustment layers and effects in PSD files and see what will be lost before export. Use exact two-colour shading in 3D Studio.
+
+### Animation and reference
+- Reuse drawings, assign layers to frames and keep drawings after removing them from the timeline. Moving a drawing extends the previous hold. Zoom the timeline with Ctrl and the mouse wheel.
+- Loop a range, play at half or quarter speed and step through a video reference. Playback skips frames when needed to keep time.
+- Check proportions against another drawing, or add arcs, spacing, pose numbers and ground lines without changing the artwork.
+- Open a Second View with independent zoom, rotation and flip. Use Sharp Pixels to inspect edges and Green Backing to spot holes in the paint.
+
+### Drawing with agents
+- Follow up to four agent cursors, watch ink appear and interrupt with your pen, a canvas move or Esc. Agents can zoom, rotate and flip the view and inspect a sharp close-up up to 8× alongside the whole canvas.
+- Trace pencil sketches into editable pen lines. Ink gets its own cel and follows the sketch when you retime it. Pencil strokes keep the requested opacity. Colour traces come in shadow blue, highlight red and midtone green.
+- Agents can colour numbered regions while the sketch stays locked, use wet brushes, check for gaps and fill against selected layers or folders.
+- Agents need permission to copy pictures into your drawing. Review requests to pin references or open videos before accepting.
+- Agents get shorter tool descriptions, step-by-step guides, a saved-file indicator and visual feedback as they draw. Grouped edits no longer reject their own earlier changes.
+
+### Interface
+- Read the full update notes on Home before downloading. Settings and About also open the update window.
+- Larger controls, stronger text contrast and clearer keyboard focus make editing easier. Dialogs return focus when closed, and deleting an auto action asks for confirmation.
+
 ## v1.0.0
 
 The first public release, for Windows 10 and 11.

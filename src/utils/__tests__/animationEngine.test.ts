@@ -394,6 +394,7 @@ describe('2D Animation Engine & Cel Timeline', () => {
       canDuplicateAfter: true,
       canDuplicateSplitHalfway: true,
       canDuplicateSplitAtCurrentFrame: false,
+      canMakeIndependent: false,
     });
 
     // Playhead strictly inside multi-frame cel -> all 6 enabled
@@ -411,6 +412,7 @@ describe('2D Animation Engine & Cel Timeline', () => {
       canDuplicateAfter: true,
       canDuplicateSplitHalfway: false,
       canDuplicateSplitAtCurrentFrame: false,
+      canMakeIndependent: false,
     });
 
     // Add after ripples pose-2 right by 1f and focuses new cel at frame 4

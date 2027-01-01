@@ -2,9 +2,13 @@ import type { AnimationTimeline } from '../../types/editor';
 import { getShownCelIds, getTimelineCelIds, listAnimationTracks } from '../../utils/animationEngine';
 import { requirePaintableLayer, ToolError, type McpEditorAdapter, type McpEditorSnapshot } from './mcpToolKit';
 
-/** The frame a layer is painted and sampled at: its own cel's, or the current one. */
+/** The frame a layer is painted and sampled at: the current frame if exposed there, else its first exposure. */
 function frameOf(timeline: AnimationTimeline, layerId: string): number {
-  for (const { cels } of listAnimationTracks(timeline)) {
+  const tracks = listAnimationTracks(timeline);
+  for (const { cels } of tracks) {
+    if (cels[timeline.currentFrame] === layerId) return timeline.currentFrame;
+  }
+  for (const { cels } of tracks) {
     const exposure = Object.keys(cels).find((key) => cels[Number(key)] === layerId);
     if (exposure !== undefined) return Number(exposure);
   }

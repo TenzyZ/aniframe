@@ -146,7 +146,7 @@ export function renderCommandIcon(id: CommandActionId, palettesHidden = false): 
           <Save className={cls} />
           <span
             aria-hidden="true"
-            className="absolute -bottom-0.5 -right-1 text-[8px] font-bold leading-none text-ui-accent bg-ui-input rounded-full px-[1px]"
+            className="absolute -bottom-0.5 -right-1 text-[10px] font-bold leading-none text-ui-accent bg-ui-input rounded-full px-[1px]"
           >
             +
           </span>

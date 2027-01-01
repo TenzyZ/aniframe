@@ -37,7 +37,7 @@ use super::targets::{
 };
 use super::{
     hex_to_rgb_f32, parse_layer_styles, CompositorDisplayConfig, FlattenOptions, OnionSkinFrame,
-    ParsedLayerStyles, SoftProofConfig,
+    ParsedLayerStyles, PixelFilter, SoftProofConfig,
 };
 use crate::brush::{
     procedural_tips::{cached_builtin_paper_mip_pyramid_r8, canonical_paper_id},
@@ -212,6 +212,7 @@ struct ViewportPresentUniforms {
     flags1: [u32; 4],
     canvas_tex_params: [f32; 4],
     scene_info: [f32; 4],
+    backing_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -2495,6 +2496,8 @@ struct FrameRenderView {
     lod: u8,
     camera_sig: u64,
     force_nearest: bool,
+    /// Set from the display config by the live viewport only.
+    pixel_filter: PixelFilter,
 }
 
 impl FrameRenderView {
@@ -2578,6 +2581,7 @@ impl FrameRenderView {
             lod,
             camera_sig: h.finish(),
             force_nearest,
+            pixel_filter: PixelFilter::Auto,
         }
     }
 
@@ -3164,6 +3168,7 @@ pub struct WgpuCompositor {
     pub(crate) scissored_commit_frames: u64,
     last_rendered_doc_id: Option<String>,
     last_render_scale: f32,
+    last_pixel_filter: PixelFilter,
     camera_navigating: bool,
     last_camera_sig: Option<u64>,
     last_final_scene_sig: Option<u64>,
@@ -3285,6 +3290,7 @@ impl WgpuCompositor {
             scissored_commit_frames: 0,
             last_rendered_doc_id: None,
             last_render_scale: 1.0,
+            last_pixel_filter: PixelFilter::Auto,
             camera_navigating: false,
             last_camera_sig: None,
             last_final_scene_sig: None,
@@ -3721,7 +3727,7 @@ impl WgpuCompositor {
         output_view: &wgpu::TextureView,
     ) {
         // A post-commit hint is only valid for the very next frame, whichever path it takes.
-        let pending_commit = self.pending_stroke_commit.take();
+        let mut pending_commit = self.pending_stroke_commit.take();
         let out_w = viewport_w.max(1);
         let out_h = viewport_h.max(1);
         let out_dpr = if dpr.is_finite() && dpr > 0.05 { dpr } else { 1.0 };
@@ -3739,6 +3745,14 @@ impl WgpuCompositor {
         if self.last_rendered_doc_id.as_deref() != Some(doc.id.as_str()) {
             self.last_rendered_doc_id = Some(doc.id.clone());
         }
+        // Cached slices, styled layers and the live stroke were sampled with the old filter.
+        if self.last_pixel_filter != display.pixel_filter {
+            self.last_pixel_filter = display.pixel_filter;
+            self.stack_tracker.invalidate_all();
+            self.styled_cache.clear();
+            self.clear_live_stroke();
+            pending_commit = None;
+        }
         tile_pool.begin_frame();
         tile_pool.unpin_all_pinned();
         self.styled_cache.begin_frame();
@@ -3752,7 +3766,7 @@ impl WgpuCompositor {
         let mut in_stack_overlays = in_stack_overlays;
         let draft_mgr = in_stack_overlays.remote_drafts.take();
         let in_stack_state = InStackOverlayState::new(in_stack_overlays);
-        let view = FrameRenderView::new_scaled(
+        let mut view = FrameRenderView::new_scaled(
             doc,
             *camera,
             vp_w,
@@ -3764,6 +3778,7 @@ impl WgpuCompositor {
             liquify_active,
             false,
         );
+        view.pixel_filter = display.pixel_filter;
         let full_scissor = ScissorRect::full(vp_w, vp_h);
 
         // Collaborators' live strokes: upload this frame's projection, then hand the manager to
@@ -3882,6 +3897,7 @@ impl WgpuCompositor {
                         output_view,
                         &view,
                         display.show_checkerboard,
+                        display.backing_color,
                         display.matte_color,
                         &display.soft_proof,
                         display.value_check_enabled,
@@ -4061,6 +4077,7 @@ impl WgpuCompositor {
                     output_view,
                     &view,
                     display.show_checkerboard,
+                    display.backing_color,
                     display.matte_color,
                     &display.soft_proof,
                     display.value_check_enabled,
@@ -5174,6 +5191,7 @@ impl WgpuCompositor {
             output_view,
             &view,
             display.show_checkerboard,
+            display.backing_color,
             display.matte_color,
             &display.soft_proof,
             display.value_check_enabled,
@@ -5486,6 +5504,7 @@ impl WgpuCompositor {
                     &readback_surf.view,
                     &view,
                     options.show_checkerboard && !options.fill_white_background,
+                    None,
                     [1.0, 1.0, 1.0, 1.0],
                     &proof_cfg,
                     options.apply_value_check,
@@ -5692,6 +5711,7 @@ impl WgpuCompositor {
             &readback_surf.view,
             &view,
             false,
+            None,
             [0.0, 0.0, 0.0, 0.0],
             &SoftProofConfig::default(),
             false,
@@ -7416,6 +7436,14 @@ fn render_adjustment_layer(
             u32::from(*preserve_luminosity),
         ),
         ParsedAdjustment::GradientMap { .. } => (1u32, [0.0; 4], [0.0; 4], [0.0; 4], 0u32),
+        ParsedAdjustment::HueSaturation {
+            hue,
+            saturation,
+            lightness,
+        } => (3u32, [*hue, *saturation, *lightness, 0.0], [0.0; 4], [0.0; 4], 0u32),
+        ParsedAdjustment::Threshold { threshold } => {
+            (4u32, [*threshold as f32, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], 0u32)
+        }
         _ => (0u32, [0.0; 4], [0.0; 4], [0.0; 4], 0u32),
     };
 
@@ -8236,6 +8264,9 @@ fn compute_styled_layer_sig(layer: &LayerNode, view: &FrameRenderView) -> u64 {
 /// active-layer raw base tiles, sparse masks, and live sparse stroke projection so strokes NEVER
 /// snap from blurry to crisp on pen-up.
 ///
+/// The display's [`PixelFilter`] moves where zooming turns nearest: 100% for `Sharp`, never for
+/// `Smooth`.
+///
 /// Below 100% zoom (or when physical scale `zoom * dpr < 1.0`), monochrome and screentone layers
 /// use smooth pre-binarized area-averaged filtering instead of point sampling so thin 1-bit ink
 /// lines and tonal boundaries do not pixelate, break, or shimmer when zoomed out. At >= 100% zoom
@@ -8244,11 +8275,16 @@ fn compute_styled_layer_sig(layer: &LayerNode, view: &FrameRenderView) -> u64 {
 fn layer_uses_nearest(layer: &LayerNode, view: &FrameRenderView) -> bool {
     let (expr_mode, _, _, _) = resolve_expression_params(layer, view.color_mode);
     let tone_enabled = layer.meta.tone_enabled.unwrap_or(false);
-    let crisp_1bit_zoom =
+    let actual_size_or_more =
         view.camera.zoom >= 0.99 && (view.camera.zoom * view.dpr) >= 0.99;
+    let zoomed_in = match view.pixel_filter {
+        PixelFilter::Auto => view.camera.zoom >= 4.0,
+        PixelFilter::Sharp => actual_size_or_more,
+        PixelFilter::Smooth => false,
+    };
     view.force_nearest
-        || view.camera.zoom >= 4.0
-        || (crisp_1bit_zoom && (expr_mode == 2 || tone_enabled))
+        || zoomed_in
+        || (actual_size_or_more && (expr_mode == 2 || tone_enabled))
 }
 
 /// Renders a layer's RAW tiles into `ActiveBase` with NO expression/tone/tint/mask/opacity
@@ -11341,6 +11377,7 @@ fn present_scene_to_view(
     output_view: &wgpu::TextureView,
     view: &FrameRenderView,
     show_checkerboard: bool,
+    backing_color: Option<[f32; 4]>,
     matte_color: [f32; 4],
     soft_proof: &SoftProofConfig,
     value_check: bool,
@@ -11384,6 +11421,8 @@ fn present_scene_to_view(
             scene_scale,
             0.0,
         ],
+        // w > 0 turns it on; the colour is always opaque.
+        backing_color: backing_color.map_or([0.0; 4], |[red, green, blue, _]| [red, green, blue, 1.0]),
     };
     let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);
 

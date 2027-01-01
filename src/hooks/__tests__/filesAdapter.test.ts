@@ -182,8 +182,14 @@ describe('files adapter', () => {
   });
 
   it('saves a .psd copy through the export code', async () => {
-    await setup().adapter.saveCopy('doc-1', 'psd');
-    expect(save.serializeDocument).toHaveBeenCalledWith(expect.objectContaining({ name: 'Doc', tabId: 'doc-1' }), '.psd');
+    const saved = await setup().adapter.saveCopy('doc-1', 'psd');
+    // The timeline goes along, so that drawings of other frames are saved hidden.
+    expect(save.serializeDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Doc', tabId: 'doc-1', animationTimeline: expect.objectContaining({ currentFrame: 0 }) }),
+      '.psd',
+      { includeFlattenedLook: false }
+    );
+    expect(saved.unsupported).toContainEqual({ layer: 'Doc', property: 'animation', label: 'animation timing' });
     expect(writes()).toEqual([{ bytes: new Uint8Array([8, 8]), 'x-name': 'Doc', 'x-ext': 'psd' }]);
   });
 

@@ -1,7 +1,7 @@
 {
   "name": "aniframe",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Drawing and frame-by-frame animation for people and AI agents",
   "author": "Aniframe contributors",
   "license": "GPL-3.0",

@@ -220,7 +220,7 @@ export const copyRegionTools: McpTool[] = [
     name: 'layer_copy_region',
     title: 'Copy part of a layer',
     description:
-      'Copy part of a layer or cel into another or itself, moved by dx, dy, as one undo step. Vector to vector: whole strokes.',
+      "Copy part of a drawn layer or cel into another, moved by dx, dy. From a picture: Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -280,6 +280,3 @@ export const copyRegionTools: McpTool[] = [
     },
   },
 ];
-
-export const copyRegionGuide =
-  'layer_copy_region reuses something already drawn (a hand, an eye) in another cel or layer: give the region on the source and dx, dy to place it.';

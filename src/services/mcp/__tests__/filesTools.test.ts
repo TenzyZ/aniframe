@@ -50,6 +50,7 @@ function setup({ open = true, busy = null as string | null, animated = false } =
     }),
     saveCopy: vi.fn(async () => ({ path: 'C:\\Docs\\Aniframe\\Doc.ink', bytes: 5 })),
     readImage: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    readVideo: vi.fn(async () => new Uint8Array()),
     importImage: vi.fn(async () => {
       history++;
       return { layerId: 'ref', x: 0, y: 25, width: 100, height: 50 };
@@ -77,8 +78,12 @@ function setup({ open = true, busy = null as string | null, animated = false } =
   return { adapter, files, revision, artistDraws };
 }
 
-const call = (adapter: McpEditorAdapter, name: string, args: unknown = {}, options: { link?: boolean } = link) =>
-  dispatchMcpTool(ctx, name, args, adapter, options);
+const call = (
+  adapter: McpEditorAdapter,
+  name: string,
+  args: unknown = {},
+  options: { link?: boolean; pictures?: boolean } = link
+) => dispatchMcpTool(ctx, name, args, adapter, options);
 
 const errorOf = (result: McpCallToolResult) => String(result.structuredContent?.error ?? '');
 
@@ -122,10 +127,23 @@ describe('files tools', () => {
   it('save a copy under a plain name only', async () => {
     const { adapter, files } = setup();
     const saved = await call(adapter, 'document_save', { name: 'Backup' });
-    expect(files.saveCopy).toHaveBeenCalledWith('doc-1', 'ink', 'Backup');
+    expect(files.saveCopy).toHaveBeenCalledWith('doc-1', 'ink', 'Backup', { flattened: false });
     expect(saved.content[0]).toMatchObject({ text: expect.stringContaining("own file was not changed") });
-    await call(adapter, 'document_save', { format: 'psd' });
-    expect(files.saveCopy).toHaveBeenLastCalledWith('doc-1', 'psd', undefined);
+    files.saveCopy.mockResolvedValueOnce({
+      path: 'C:\\Docs\\Aniframe\\Doc.psd',
+      bytes: 12,
+      flattened: true,
+      unsupported: [{ layer: 'Base', property: 'screentone', label: 'screentone' }],
+    } as Awaited<ReturnType<FilesAdapter['saveCopy']>>);
+    const psd = await call(adapter, 'document_save', { format: 'psd', flattened: true });
+    expect(files.saveCopy).toHaveBeenLastCalledWith('doc-1', 'psd', undefined, { flattened: true });
+    expect(psd.content[0]).toMatchObject({ text: expect.stringContaining('Base') });
+    expect(psd.content[0]).toMatchObject({ text: expect.stringContaining('screentone') });
+    expect(psd.structuredContent).toMatchObject({
+      flattened: true,
+      unsupported: [{ layer: 'Base', property: 'screentone', label: 'screentone' }],
+    });
+    expect(errorOf(await call(adapter, 'document_save', { format: 'ink', flattened: true }))).toMatch(/psd/i);
     for (const name of ['..\\up', 'C:/x', 'a/b']) {
       expect(errorOf(await call(adapter, 'document_save', { name }))).toMatch(/not a path/);
     }
@@ -140,7 +158,7 @@ describe('files tools', () => {
       adapter,
       'image_import',
       { expectedRevision: await revision(), data: `data:image/png;base64,${PNG}`, belowLayerId: 'ink', opacity: 0.5 },
-      {}
+      { pictures: true }
     );
     expect(placed.structuredContent).toMatchObject({ layerId: 'ref', width: 100, height: 50 });
     expect(files.importImage).toHaveBeenCalledWith('doc-1', {
@@ -155,15 +173,15 @@ describe('files tools', () => {
 
   it('import a file by path on the permanent connection, named after it', async () => {
     const { adapter, files, revision } = setup();
-    await call(adapter, 'image_import', { expectedRevision: await revision(), path: 'C:\\refs\\Castle.jpg', fit: 'cover' });
+    await call(adapter, 'image_import', { expectedRevision: await revision(), path: 'C:\\refs\\Castle.jpg', fit: 'cover' }, { ...link, pictures: true });
     expect(files.readImage).toHaveBeenCalledWith('C:\\refs\\Castle.jpg');
     expect(files.importImage).toHaveBeenCalledWith('doc-1', expect.objectContaining({ name: 'Castle', fit: 'cover' }));
   });
 
   it('refuse imports that cannot apply', async () => {
     const { adapter, files, revision } = setup();
-    const refusals: Array<[Record<string, unknown>, RegExp, { link?: boolean }?]> = [
-      [{ path: 'C:\\a.png' }, /permanent agent connection/, {}],
+    const refusals: Array<[Record<string, unknown>, RegExp, { link?: boolean; pictures?: boolean }?]> = [
+      [{ path: 'C:\\a.png' }, /permanent agent connection/, { pictures: true }],
       [{}, /path or data/],
       [{ path: 'C:\\a.png', data: PNG }, /path or data/],
       [{ data: '***' }, /not valid base64/],
@@ -174,10 +192,10 @@ describe('files tools', () => {
       [{ data: PNG, name: '  ' }, /blank/],
     ];
     for (const [args, message, options] of refusals) {
-      const result = await call(adapter, 'image_import', { expectedRevision: await revision(), ...args }, options ?? link);
+      const result = await call(adapter, 'image_import', { expectedRevision: await revision(), ...args }, options ?? { ...link, pictures: true });
       expect(errorOf(result), JSON.stringify(args)).toMatch(message);
     }
-    expect(errorOf(await call(adapter, 'image_import', { expectedRevision: 'old', data: PNG }))).toMatch(/changed since/);
+    expect(errorOf(await call(adapter, 'image_import', { expectedRevision: 'old', data: PNG }, { ...link, pictures: true }))).toMatch(/changed since/);
     expect(files.importImage).not.toHaveBeenCalled();
   });
 
@@ -187,7 +205,7 @@ describe('files tools', () => {
       artistDraws();
       return new Uint8Array([1]);
     });
-    const result = await call(adapter, 'image_import', { expectedRevision: await revision(), path: 'C:\\a.png' });
+    const result = await call(adapter, 'image_import', { expectedRevision: await revision(), path: 'C:\\a.png' }, { ...link, pictures: true });
     expect(errorOf(result)).toMatch(/document changed/);
     expect(files.importImage).not.toHaveBeenCalled();
   });
@@ -208,7 +226,7 @@ describe('files tools', () => {
         return { layerId: 'ref', x: 0, y: 0, width: 1, height: 1 };
       }) as never);
       const args = { expectedRevision: await test.revision(), data: PNG };
-      const result = await dispatchMcpTool(ctx, 'image_import', args, test.adapter, { link: true, isRevoked: () => revoked });
+      const result = await dispatchMcpTool(ctx, 'image_import', args, test.adapter, { link: true, pictures: true, isRevoked: () => revoked });
       expect(errorOf(result)).toMatch(message);
       expect(committed).not.toHaveBeenCalled();
     }
@@ -275,7 +293,7 @@ describe('files tools', () => {
   });
 
   it('include the files guide in aniframe_guide', async () => {
-    const guide = await call(setup().adapter, 'aniframe_guide');
+    const guide = await call(setup().adapter, 'aniframe_guide', { topic: 'files' });
     expect(guide.content[0]).toMatchObject({ text: expect.stringContaining('FILES:') });
   });
 });

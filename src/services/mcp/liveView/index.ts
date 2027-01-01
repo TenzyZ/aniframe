@@ -3,6 +3,7 @@
  * and returns what runs after it. A view never changes the document, and never makes an action
  * that was done look failed.
  */
+import { isRevisionAccepted } from '../agentRevisions';
 import { getToolSchema, MCP_EDITOR_TOOLS, MCP_WRITE_TOOLS } from '../mcpCatalog';
 import type { McpCallToolResult } from '../mcpIpc';
 import { LOOK_SCHEMA, objectSchema, validateAgainstSchema } from '../mcpSchema';
@@ -31,15 +32,16 @@ interface ViewedCall {
 }
 
 function addView(result: McpCallToolResult, view: LiveView): McpCallToolResult {
-  const { image } = view;
   return {
     ...result,
     content: [
       ...result.content,
-      ...(image
-        ? [{ type: 'image' as const, data: bytesToBase64(encodeRgbaPng(image.width, image.height, image.rgba)), mimeType: 'image/png' as const }]
-        : []),
-      { type: 'text', text: view.text },
+      ...[view, ...(view.second ? [view.second] : [])].flatMap(({ image, text }) => [
+        ...(image
+          ? [{ type: 'image' as const, data: bytesToBase64(encodeRgbaPng(image.width, image.height, image.rgba)), mimeType: 'image/png' as const }]
+          : []),
+        { type: 'text' as const, text },
+      ]),
     ],
     structuredContent: { ...result.structuredContent, view: view.meta },
   };
@@ -71,12 +73,14 @@ export async function withLiveView(
   if (typeof (input as { look?: unknown } | null | undefined)?.look === 'string') {
     const { look, ...rest } = input as Record<string, unknown>;
     asked = look;
-    const invalid = validateAgainstSchema({ look }, objectSchema({ look: LOOK_SCHEMA }));
-    if (invalid) return errorResult(`${invalid} Nothing was changed.`);
+    if (look !== 'none') {
+      const invalid = validateAgainstSchema({ look }, objectSchema({ look: LOOK_SCHEMA }));
+      if (invalid) return errorResult(`${invalid} Nothing was changed.`);
+    }
     args = rest;
   }
-  if (typeof viewer !== 'function' || asked === 'none') return run(args);
-  const look = asked === 'wide' ? 'wide' : 'auto';
+  if (typeof viewer !== 'function') return run(args);
+  const look = asked === 'wide' || asked === 'both' ? asked : 'auto';
 
   const started = Date.now();
   const given = (args ?? {}) as Record<string, unknown>;
@@ -86,6 +90,7 @@ export async function withLiveView(
 
   const call = (): LiveViewCall => ({
     ctx, tool, args: given, adapter, options, look,
+    deadline: started + DEADLINE_MS,
     before: adapter.getActiveDocId() === null ? null : adapter.getSnapshot(),
   });
   const active = adapter.getActiveDocId();
@@ -100,8 +105,15 @@ export async function withLiveView(
   try {
     const snapshot = MCP_WRITE_TOOLS.has(tool) && active === ctx.docId ? adapter.getSnapshot() : null;
     // A stale write is refused, so it gets the conflict picture below in place of this one.
-    const stale = snapshot !== null
-      && computeMcpRevision(snapshot, await adapter.getHistoryKey(ctx.docId)) !== given.expectedRevision;
+    const stale = snapshot !== null && !isRevisionAccepted({
+      docId: ctx.docId,
+      expectedRevision: given.expectedRevision,
+      currentRevision: computeMcpRevision(snapshot, await adapter.getHistoryKey(ctx.docId)),
+      tool,
+      args: given,
+      clientId: ctx.clientId,
+      artistInputs: adapter.getArtistInputCount?.() ?? 0,
+    });
     if (!stale && !options.isRevoked?.()) finish = await viewer(call());
   } catch (err) {
     console.warn('[MCP] The view before the call failed', err);

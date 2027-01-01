@@ -16,7 +16,7 @@ import {
   exportAutoActionSetsJson,
   importAutoActionSetsJson,
 } from '../utils/autoActionEngine';
-import { autoActionStoreActions, useAutoActionStore } from '../stores';
+import { autoActionStoreActions, uiStoreActions, useAutoActionStore } from '../stores';
 import { saveFileWithDialog } from '../utils/fileSaveDialog';
 import { isImeComposing, useI18n } from '../i18n';
 
@@ -219,11 +219,14 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                   >
                     <button
                       type="button"
+                      aria-label={isExpanded ? t('Collapse action steps') : t('Expand action steps')}
+                      title={isExpanded ? t('Collapse action steps') : t('Expand action steps')}
+                      aria-expanded={isExpanded}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleExpand(action.id);
                       }}
-                      className="text-ui-icon-muted hover:text-ui-primary cursor-pointer"
+                      className="w-6 h-6 flex items-center justify-center rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer transition-colors"
                     >
                       {isExpanded ? (
                         <ChevronDown className="w-3 h-3" />
@@ -236,7 +239,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                       {td(action.name)}
                     </span>
 
-                    <span className="text-[9px] font-ui-mono tabular-nums text-ui-muted mr-1">
+                    <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted mr-1">
                       {action.steps.length}
                     </span>
 
@@ -251,8 +254,17 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                         e.stopPropagation();
                         onPlayAction(action);
                       }}
-                      title={t('Play Auto Action')}
-                      className="p-1 rounded-ui-xs bg-ui-control hover:bg-ui-accent hover:text-ui-accent-contrast text-ui-primary disabled:opacity-35 cursor-pointer transition-colors"
+                      aria-label={t('Play Auto Action')}
+                      title={
+                        !hasOpenDocument
+                          ? t('Open a document to play auto actions')
+                          : isPlaying
+                            ? t('Playing auto action...')
+                            : action.steps.length === 0
+                              ? t('Record at least one step before playing')
+                              : t('Play Auto Action')
+                      }
+                      className="w-6 h-6 flex items-center justify-center rounded-ui-xs bg-ui-control hover:bg-ui-accent hover:text-ui-accent-contrast text-ui-primary disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
                       <Play className="w-3 h-3" />
                     </button>
@@ -261,10 +273,23 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        autoActionStoreActions.deleteAction(action.id);
+                        void uiStoreActions
+                          .confirmDialog({
+                            title: t('Delete Auto Action'),
+                            message: t('Delete "{name}" and its {count} recorded steps? This cannot be undone.', {
+                              name: td(action.name),
+                              count: action.steps.length,
+                            }),
+                            confirmLabel: t('Delete'),
+                            variant: 'danger',
+                          })
+                          .then((confirmed) => {
+                            if (confirmed) autoActionStoreActions.deleteAction(action.id);
+                          });
                       }}
+                      aria-label={t('Delete Action')}
                       title={t('Delete Action')}
-                      className="p-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-muted hover:text-ui-danger cursor-pointer transition-colors"
+                      className="w-6 h-6 flex items-center justify-center rounded-ui-xs hover:bg-ui-danger/15 text-ui-muted hover:text-ui-danger cursor-pointer transition-colors"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -273,17 +298,18 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                   {isExpanded && (
                     <div className="px-2 pb-1.5 pt-1 space-y-1 border-t border-ui-subtle">
                       {action.steps.length === 0 ? (
-                        <div className="text-[10px] text-ui-muted italic py-1">
+                        <div className="text-[11px] text-ui-muted italic py-1">
                           {t('Empty. Press Record and perform layer/filter commands.')}
                         </div>
                       ) : (
                         action.steps.map((step) => (
                           <div
                             key={step.id}
-                            className="flex items-center gap-1.5 text-[10px] text-ui-secondary bg-ui-panel border border-ui-subtle rounded-ui-xs px-1.5 py-1"
+                            className="flex items-center gap-1.5 text-[11px] text-ui-secondary bg-ui-panel border border-ui-subtle rounded-ui-xs px-1.5 py-1"
                           >
                             <input
                               type="checkbox"
+                              aria-label={t('Toggle step "{label}"', { label: td(step.label) })}
                               checked={step.enabled !== false}
                               onChange={() =>
                                 autoActionStoreActions.toggleStepEnabled(action.id, step.id)
@@ -302,10 +328,11 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                               onClick={() =>
                                 autoActionStoreActions.deleteStep(action.id, step.id)
                               }
-                              className="text-ui-muted hover:text-ui-danger cursor-pointer"
+                              aria-label={t('Remove step')}
+                              className="w-6 h-6 flex items-center justify-center rounded-ui-xs text-ui-muted hover:text-ui-danger hover:bg-ui-danger/15 cursor-pointer transition-colors"
                               title={t('Remove step')}
                             >
-                              <Trash2 className="w-2.5 h-2.5" />
+                              <Trash2 className="w-3 h-3" />
                             </button>
                           </div>
                         ))

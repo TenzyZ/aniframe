@@ -1,8 +1,8 @@
 //! Editable vector layers: one commit owns the stroke list and the pixels drawn from it.
 
 use super::{
-    commit_new_vector_layer, commit_point_strokes, commit_vector_edit, transform_vector_layers, VectorEdit,
-    VectorStroke,
+    commit_new_vector_layer, commit_point_strokes, commit_vector_edit, commit_vector_step, transform_vector_layers,
+    LayerOpacity, TimelineStep, VectorEdit, VectorStep, VectorStroke,
 };
 use crate::document::{CanvasColorMode, CanvasDimensions, Document, LayerNodeMeta, LayerType};
 use crate::io::wal::{
@@ -620,3 +620,148 @@ fn recovery_keeps_strokes_journaled_before_the_frame_that_adds_their_layer() {
     assert!(pixels(&restored, "new") == pixels(&doc, "new"));
 }
 
+
+/// A document with a pencil sketch drawn on two frames, another drawing between, and a timeline.
+fn animated_doc() -> (Document, Value) {
+    let mut doc = doc_sized(64, 64);
+    for id in ["layer-cel-other", "layer-cel-sketch"] {
+        doc.add_layer(LayerNodeMeta::new_raster(id, id), Some(0), true, false);
+    }
+    let timeline = json!({
+        "fps": 12, "totalFrames": 6, "currentFrame": 0,
+        "cels": { "0": "layer-cel-sketch", "1": "layer-cel-sketch", "2": "layer-cel-other", "4": "layer-cel-sketch" },
+    });
+    doc.animation_timeline = Some(timeline.clone());
+    (doc, timeline)
+}
+
+fn with_ink_track(timeline: &Value, ink: &str) -> Value {
+    let mut after = timeline.clone();
+    after["tracks"] = json!([{ "id": "track-2", "name": "Ink", "cels": { "0": ink, "1": ink, "4": ink } }]);
+    after
+}
+
+/// What a frame shows of one layer, rendered the way an export frame is: the timeline's drawings
+/// are hidden except those of the frame.
+fn shows_on(doc: &Document, ink: &str) -> Vec<bool> {
+    let timeline = doc.animation_timeline.clone().unwrap();
+    let tracks: Vec<Value> = std::iter::once(timeline["cels"].clone())
+        .chain(timeline["tracks"].as_array().into_iter().flatten().map(|t| t["cels"].clone()))
+        .collect();
+    (0..6)
+        .map(|frame| {
+            let mut overrides = std::collections::HashMap::new();
+            for cels in &tracks {
+                for id in cels.as_object().unwrap().values() {
+                    overrides.insert(id.as_str().unwrap().to_string(), false);
+                }
+            }
+            for cels in &tracks {
+                if let Some(id) = cels[frame.to_string()].as_str() {
+                    overrides.insert(id.to_string(), true);
+                }
+            }
+            let flat = doc.snapshot_for_flatten(&overrides);
+            let rgba = crate::io::compositor_cpu::composite_document_full_rgba(&flat, None).unwrap();
+            let at = (30 * 64 + 32) * 4;
+            assert!(doc.layer(ink).is_some());
+            rgba[at + 3] > 0
+        })
+        .collect()
+}
+
+fn ink_step(doc: &mut Document, timeline: &Value, ink: &str) {
+    let with = VectorStep {
+        timeline: Some(TimelineStep { before: timeline.clone(), after: with_ink_track(timeline, ink) }),
+        opacities: vec![LayerOpacity { layer_id: "layer-cel-sketch".into(), opacity: 0.3 }],
+    };
+    let value = json!({ "add": [line("a", (5.0, 30.0), (60.0, 30.0), "#000000", 6.0)] });
+    commit_vector_step(doc, ink, Some((vector_meta(ink), Some(0))), edit(value), "Ink", true, with, None).unwrap();
+}
+
+fn sketch_opacity(doc: &Document) -> f32 {
+    doc.layer("layer-cel-sketch").unwrap().meta.opacity
+}
+
+#[test]
+fn a_new_ink_cel_its_timing_and_the_faded_sketch_are_one_undo_step() {
+    let (mut doc, timeline) = animated_doc();
+    let index = doc.history.index();
+    ink_step(&mut doc, &timeline, "ink");
+    assert_eq!(doc.history.index(), index.max(-1) + 1);
+    let after = with_ink_track(&timeline, "ink");
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&after));
+    assert_eq!(sketch_opacity(&doc), 0.3);
+    // The sketch's frames and no others, the two reused exposures included.
+    assert_eq!(shows_on(&doc, "ink"), [true, true, false, false, true, false]);
+
+    doc.undo();
+    assert!(doc.layer("ink").is_none());
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&timeline));
+    assert_eq!(sketch_opacity(&doc), 1.0);
+
+    doc.redo();
+    assert_eq!(strokes(&doc, "ink").len(), 1);
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&after));
+    assert_eq!(sketch_opacity(&doc), 0.3);
+    assert_eq!(shows_on(&doc, "ink"), [true, true, false, false, true, false]);
+}
+
+#[test]
+fn an_ink_cel_stays_on_its_frames_after_saving_and_reopening() {
+    let (mut doc, timeline) = animated_doc();
+    ink_step(&mut doc, &timeline, "ink");
+    let folder = std::env::temp_dir().join(format!("aniframe-ink-cel-{}", std::process::id()));
+    let path = folder.join("ink.ink");
+    crate::io::ink_format::write_ink_document_to_file(&doc, &path, 1, None).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let reopened = crate::io::ink_format::parse_ink_document(&bytes, "again", "again", 50).unwrap();
+    assert_eq!(reopened.animation_timeline, doc.animation_timeline);
+    assert_eq!(strokes(&reopened, "ink").len(), 1);
+    assert_eq!(shows_on(&reopened, "ink"), [true, true, false, false, true, false]);
+}
+
+#[test]
+fn adding_to_an_ink_cel_can_move_its_frames_in_the_same_step() {
+    let (mut doc, timeline) = animated_doc();
+    ink_step(&mut doc, &timeline, "ink");
+    let before = doc.animation_timeline.clone().unwrap();
+    let mut after = before.clone();
+    after["tracks"][0]["cels"] = json!({ "3": "ink" });
+    let index = doc.history.index();
+    let with = VectorStep {
+        timeline: Some(TimelineStep { before: before.clone(), after: after.clone() }),
+        opacities: Vec::new(),
+    };
+    let value = json!({ "add": [line("b", (5.0, 40.0), (60.0, 40.0), "#000000", 6.0)] });
+    commit_vector_step(&mut doc, "ink", None, edit(value), "Ink", true, with, None).unwrap();
+    assert_eq!(doc.history.index(), index + 1);
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&after));
+    doc.undo();
+    assert_eq!(strokes(&doc, "ink").len(), 1);
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&before));
+}
+
+#[test]
+fn a_joined_step_is_refused_as_a_whole() {
+    let (mut doc, timeline) = animated_doc();
+    let index = doc.history.index();
+    let layers = doc.layers.len();
+    let stroke = || edit(json!({ "add": [line("a", (5.0, 30.0), (60.0, 30.0), "#000000", 6.0)] }));
+    let fade = |layer_id: &str, opacity: f32| VectorStep {
+        timeline: Some(TimelineStep { before: timeline.clone(), after: with_ink_track(&timeline, "ink") }),
+        opacities: vec![LayerOpacity { layer_id: layer_id.into(), opacity }],
+    };
+    for (edit, with) in [
+        (stroke(), fade("nowhere", 0.3)),
+        (stroke(), fade("layer-cel-sketch", 2.0)),
+        (edit(json!({})), fade("layer-cel-sketch", 0.3)),
+    ] {
+        let new = Some((vector_meta("ink"), Some(0)));
+        assert!(commit_vector_step(&mut doc, "ink", new, edit, "Ink", true, with, None).is_err());
+    }
+    assert_eq!((doc.history.index(), doc.layers.len()), (index, layers));
+    assert_eq!(doc.animation_timeline.as_ref(), Some(&timeline));
+    assert_eq!(sketch_opacity(&doc), 1.0);
+}

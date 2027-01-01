@@ -110,9 +110,14 @@ export interface ModalHostProps {
   ) => void;
   handleApplyFilter: (type: FilterType, params?: AnyFilterParams) => void;
   handleApplyAdjustment: (
-    type: 'curves' | 'gradient-map' | 'levels' | 'color-balance',
+    type: AdjustmentLayerData['type'],
     data: AdjustmentLayerData
   ) => void;
+  handleAdjustmentPreviewChange: (
+    data: AdjustmentLayerData | null,
+    enabled: boolean
+  ) => void;
+  handleCloseAdjustmentModal: () => void;
   handleApplyLayerStyles: (styles: LayerStyles) => void;
   handleConfirmTone: (settings: SimpleToneSettings) => void;
   // Multiplayer modal props
@@ -197,6 +202,8 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     handleTonalPreviewChange,
     handleApplyFilter,
     handleApplyAdjustment,
+    handleAdjustmentPreviewChange,
+    handleCloseAdjustmentModal,
     handleApplyLayerStyles,
     handleConfirmTone,
     isHostModalOpen,
@@ -242,6 +249,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
 
     const isRecoveryModalOpen = useUiStore((s) => s.isRecoveryModalOpen);
     const crashedSessions = useUiStore((s) => s.crashedSessions);
+    const recoveryModalKind = useUiStore((s) => s.recoveryModalKind);
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
@@ -283,6 +291,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               onDiscard={handleDiscardCrashedSession}
               onDiscardAll={handleDiscardAllCrashedSessions}
               onClose={() => uiStoreActions.setRecoveryModal(false)}
+              variant={recoveryModalKind}
             />
           </React.Suspense>
         )}
@@ -397,8 +406,9 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
                   : undefined
               }
               editingLayerId={adjustmentModalState.layerId}
+              onPreviewChange={handleAdjustmentPreviewChange}
               onApply={handleApplyAdjustment}
-              onClose={() => uiStoreActions.setAdjustmentModalState({ isOpen: false })}
+              onClose={handleCloseAdjustmentModal}
             />
           </React.Suspense>
         )}

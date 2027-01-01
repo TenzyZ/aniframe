@@ -370,6 +370,8 @@ export function isTauriEnvironment(): boolean {
 
 const NATIVE_DRAWING_IDLE_GRACE_MS = 1500;
 const NATIVE_STROKE_SAFETY_TIMEOUT_MS = 8000;
+/** How long writing an unsaved canvas for "Recently Closed" may take before it counts as failed. */
+const RETAIN_TIMEOUT_MS = 10_000;
 
 class RecoveryService {
   private currentSessionId: string | null = null;
@@ -391,6 +393,7 @@ class RecoveryService {
   private journaledTimeline: string | null = null;
   private layerMutationDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private isCheckpointing: boolean = false;
+  private checkpointInFlight: Promise<void> = Promise.resolve();
   private walQueue: Promise<void> = Promise.resolve();
   private invokePromise: Promise<typeof import('@tauri-apps/api/core').invoke> | null = null;
 
@@ -862,29 +865,15 @@ class RecoveryService {
     }
 
     this.isCheckpointing = true;
+    let finished!: () => void;
+    this.checkpointInFlight = new Promise((resolve) => (finished = resolve));
     const capturedDirtySeq = this.dirtySeq;
-    this.clearMaxCheckpointTimer();
-    if (this.idleCheckpointTimer) {
-      clearTimeout(this.idleCheckpointTimer);
-      this.idleCheckpointTimer = null;
-    }
-    if (this.layerMutationDebounceTimer) {
-      clearTimeout(this.layerMutationDebounceTimer);
-      this.layerMutationDebounceTimer = null;
-    }
+    this.clearPendingTimers();
 
     try {
       await this.walQueue;
       if (isNativeCanvasActive()) {
-        const rawManifest = this.manifestProvider?.() || null;
-        const safeManifest = rawManifest
-          ? {
-              ...rawManifest,
-              layers: this.stripLayerTransientFields(rawManifest.layers),
-            }
-          : null;
-        const manifestJson = safeManifest ? JSON.stringify(safeManifest) : undefined;
-        await nativeRecoveryCheckpoint(activeId, activeId, manifestJson);
+        await this.writeNativeCheckpoint(activeId, this.manifestProvider?.() || null);
         this.checkpointGeneration++;
         this.sessionInitializedOnDisk = true;
         this.journalTimeline();
@@ -898,6 +887,81 @@ class RecoveryService {
       console.warn('[RecoveryService] Checkpoint failed:', err);
     } finally {
       this.isCheckpointing = false;
+      finished();
+    }
+  }
+
+  private clearPendingTimers(): void {
+    this.clearMaxCheckpointTimer();
+    if (this.idleCheckpointTimer) {
+      clearTimeout(this.idleCheckpointTimer);
+      this.idleCheckpointTimer = null;
+    }
+    if (this.layerMutationDebounceTimer) {
+      clearTimeout(this.layerMutationDebounceTimer);
+      this.layerMutationDebounceTimer = null;
+    }
+  }
+
+  /** Without a manifest of the editor's, the engine writes its own for that document. */
+  private async writeNativeCheckpoint(sessionId: string, manifest: DocumentManifest | null): Promise<void> {
+    const manifestJson = manifest
+      ? JSON.stringify({ ...manifest, layers: this.stripLayerTransientFields(manifest.layers) })
+      : undefined;
+    await nativeRecoveryCheckpoint(sessionId, sessionId, manifestJson);
+  }
+
+  /**
+   * Copies an unsaved canvas as it is now to "Recently Closed", where it stays for 7 days. Its
+   * session stays as it was: close it with `closeSession` once the canvas has closed. Throws when
+   * the copy cannot be written, so that the canvas is not closed.
+   *
+   * Returns the name of the new copy, which is the caller's to discard if the canvas stays open.
+   */
+  public async retainSession(sessionId: string): Promise<string | null> {
+    if (!sessionId || !isTauriEnvironment()) return null;
+    const native = isNativeCanvasActive();
+    const keep = async () => {
+      if (native) {
+        await this.checkpointInFlight;
+        await this.walQueue;
+        // The editor's manifest describes only the tab in view.
+        const inView = this.currentSessionId === sessionId && useDocumentStore.getState().activeDocumentId === sessionId;
+        await this.writeNativeCheckpoint(sessionId, (inView && this.manifestProvider?.()) || null);
+      }
+      const invoke = await this.getInvoke();
+      return invoke<string>('recovery_retain_session', { sessionId });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Writing the recovery copy took too long')), RETAIN_TIMEOUT_MS);
+    });
+    const keeping = keep();
+    try {
+      return await Promise.race([keeping, timeout]);
+    } catch (err) {
+      if (native) {
+        // The canvas stays open, so a copy that still arrives goes again.
+        keeping.then((copy) => this.discardCrashedSession(copy), () => {});
+        throw err;
+      }
+      // Without the native canvas there are no pixels to lose, so nothing to hold the close for.
+      console.warn('[RecoveryService] Could not keep a closed canvas:', err);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The closed unsaved canvases still kept, newest first. Expired ones are deleted on the way. */
+  public async listClosedSessions(): Promise<CrashedSessionInfo[]> {
+    if (!isTauriEnvironment()) return [];
+    try {
+      const invoke = await this.getInvoke();
+      return (await invoke<CrashedSessionInfo[]>('recovery_list_closed_sessions')) || [];
+    } catch (err) {
+      console.warn('[RecoveryService] Error listing closed canvases:', err);
+      return [];
     }
   }
 
@@ -908,19 +972,12 @@ class RecoveryService {
     const activeId = sessionId || this.currentSessionId;
     if (!activeId) return;
 
-    this.checkpointGeneration++;
-    if (this.idleCheckpointTimer) {
-      clearTimeout(this.idleCheckpointTimer);
-      this.idleCheckpointTimer = null;
-    }
-    if (this.layerMutationDebounceTimer) {
-      clearTimeout(this.layerMutationDebounceTimer);
-      this.layerMutationDebounceTimer = null;
-    }
-    this.dirtySinceCheckpoint = false;
-    this.strokesSinceCheckpoint = 0;
-    this.clearMaxCheckpointTimer();
+    // Ending another tab's session leaves the pending work of the one in view alone.
     if (this.currentSessionId === activeId) {
+      this.checkpointGeneration++;
+      this.clearPendingTimers();
+      this.dirtySinceCheckpoint = false;
+      this.strokesSinceCheckpoint = 0;
       this.sessionInitializedOnDisk = false;
       this.journaledTimeline = null;
     }
@@ -930,7 +987,7 @@ class RecoveryService {
         const invoke = await this.getInvoke();
         await invoke('recovery_close_session', { sessionId: activeId });
       } catch (err) {
-        console.warn('[RecoveryService] Failed to clean up saved recovery session:', err);
+        console.warn('[RecoveryService] Failed to clean up recovery session:', err);
       }
     }
   }

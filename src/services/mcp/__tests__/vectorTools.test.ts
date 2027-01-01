@@ -104,11 +104,11 @@ describe('svg_import', () => {
   it('only reads local SVG paths with file consent, and creates the layer and contents together', async () => {
     const e = editor();
     const args = { newLayer: { name: 'Logo', aboveLayerId: 'ink' }, path: 'C:/logo.svg' };
-    expect((await e.call('svg_import', args)).isError).toBe(true);
-    expect((await e.call('svg_import', args, { noFileConsent: true })).isError).toBe(true);
-    expect((await e.call('svg_import', { ...args, path: 'C:/private.png' }, { link: true })).isError).toBe(true);
+    expect((await e.call('svg_import', args, { pictures: true })).isError).toBe(true);
+    expect((await e.call('svg_import', args, { noFileConsent: true, pictures: true })).isError).toBe(true);
+    expect((await e.call('svg_import', { ...args, path: 'C:/private.png' }, { link: true, pictures: true })).isError).toBe(true);
     expect(e.readImage).not.toHaveBeenCalled();
-    const res = await e.call('svg_import', args, { link: true });
+    const res = await e.call('svg_import', args, { link: true, pictures: true });
     expect(res.structuredContent).toMatchObject({ layerId: 'fresh', ids: ['new-0'], skipped: [] });
     expect(e.readImage).toHaveBeenCalledWith(args.path);
     expect(e.addLayer).toHaveBeenCalledTimes(1);
@@ -134,7 +134,7 @@ describe('svg_import', () => {
       revoked = true;
       return new TextEncoder().encode(data);
     });
-    const res = await e.call('svg_import', { path: 'C:/x.svg', layerId: 'hair' }, { link: true, isRevoked: () => revoked });
+    const res = await e.call('svg_import', { path: 'C:/x.svg', layerId: 'hair' }, { link: true, pictures: true, isRevoked: () => revoked });
     expect(res.structuredContent?.error).toMatch(/turned off/i);
     expect(e.commit).not.toHaveBeenCalled();
   });

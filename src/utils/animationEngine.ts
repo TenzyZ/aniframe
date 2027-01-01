@@ -37,7 +37,11 @@ export type AnimationCelInsertMode =
   | 'add-split-current'
   | 'duplicate-after'
   | 'duplicate-split-halfway'
-  | 'duplicate-split-current';
+  | 'duplicate-split-current'
+  | 'make-independent'
+  | 'delete-drawing';
+
+export type MoveCelGapMode = 'hold' | 'leave';
 
 export interface CelInsertAvailability {
   hasTargetSpan: boolean;
@@ -47,6 +51,7 @@ export interface CelInsertAvailability {
   canDuplicateAfter: boolean;
   canDuplicateSplitHalfway: boolean;
   canDuplicateSplitAtCurrentFrame: boolean;
+  canMakeIndependent: boolean;
 }
 
 export interface CelInsertResult {
@@ -191,12 +196,20 @@ export function sanitizeLoadedAnimationTimeline(
 /** `timeline` with the track fields of `raw`, which came from a file or a peer, checked. */
 export function withLoadedTracks(timeline: AnimationTimeline, raw: unknown): AnimationTimeline {
   const source = (raw ?? {}) as Partial<AnimationTimeline>;
+  const { tracks, claimed } = readLoadedTracks(source.tracks, timeline.cels);
+  const mainUnassigned = readLoadedUnassigned(source.unassignedCels, claimed);
+  const tracksWithUnassigned = tracks.map(({ track, rawUnassigned }) => {
+    const unassignedCels = readLoadedUnassigned(rawUnassigned, claimed);
+    return unassignedCels.length > 0 ? { ...track, unassignedCels } : track;
+  });
+  const { unassignedCels: _drop, ...base } = timeline;
   return withTracks({
-    ...timeline,
+    ...base,
+    ...(mainUnassigned.length > 0 && { unassignedCels: mainUnassigned }),
     ...(source.mainTrackName && typeof source.mainTrackName === 'string' && { mainTrackName: source.mainTrackName }),
     ...(source.mainTrackHidden === true && { mainTrackHidden: true }),
     ...(typeof source.activeTrackId === 'string' && { activeTrackId: source.activeTrackId }),
-  }, readLoadedTracks(source.tracks, timeline.cels));
+  }, tracksWithUnassigned);
 }
 
 function readLoadedCels(raw: unknown): Record<number, string> {
@@ -211,13 +224,27 @@ function readLoadedCels(raw: unknown): Record<number, string> {
   return cels;
 }
 
+function readLoadedUnassigned(raw: unknown, claimed: Set<string>): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.length === 0 || item.length > 256 || claimed.has(item)) continue;
+    claimed.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
 // Repairs rather than drops: a repeated ID gets a new one, and a drawing claimed by two tracks stays
 // in the lower one. Tracks over the limit are kept too.
-function readLoadedTracks(raw: unknown, mainCels: Record<number, string>): AnimationTrack[] {
-  if (!Array.isArray(raw)) return [];
-  const ids = new Set([MAIN_TRACK_ID]);
+function readLoadedTracks(
+  raw: unknown,
+  mainCels: Record<number, string>
+): { tracks: Array<{ track: AnimationTrack; rawUnassigned: unknown }>; claimed: Set<string> } {
   const claimed = new Set(Object.values(mainCels));
-  const tracks: AnimationTrack[] = [];
+  if (!Array.isArray(raw)) return { tracks: [], claimed };
+  const ids = new Set([MAIN_TRACK_ID]);
+  const tracks: Array<{ track: AnimationTrack; rawUnassigned: unknown }> = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const source = item as Partial<AnimationTrack>;
@@ -228,9 +255,12 @@ function readLoadedTracks(raw: unknown, mainCels: Record<number, string>): Anima
     );
     for (const layerId of Object.values(cels)) claimed.add(layerId);
     const name = typeof source.name === 'string' ? source.name.trim() : '';
-    tracks.push({ id, name: name || `Track ${tracks.length + 2}`, cels, ...(source.hidden === true && { hidden: true }) });
+    tracks.push({
+      track: { id, name: name || `Track ${tracks.length + 2}`, cels, ...(source.hidden === true && { hidden: true }) },
+      rawUnassigned: source.unassignedCels,
+    });
   }
-  return tracks;
+  return { tracks, claimed };
 }
 
 function nextTrackId(ids: ReadonlySet<string>): string {
@@ -256,14 +286,25 @@ export interface AnimationTrackInfo {
   /** Undefined for a main track that was never renamed. */
   name: string | undefined;
   cels: Record<number, string>;
+  unassignedCels: string[];
   hidden: boolean;
 }
 
 /** Every track, the lowest in the layer stack first. */
 export function listAnimationTracks(timeline: AnimationTimeline): AnimationTrackInfo[] {
   return [
-    { id: MAIN_TRACK_ID, name: timeline.mainTrackName, cels: timeline.cels, hidden: Boolean(timeline.mainTrackHidden) },
-    ...(timeline.tracks ?? []).map((track) => ({ ...track, hidden: Boolean(track.hidden) })),
+    {
+      id: MAIN_TRACK_ID,
+      name: timeline.mainTrackName,
+      cels: timeline.cels,
+      unassignedCels: timeline.unassignedCels ?? [],
+      hidden: Boolean(timeline.mainTrackHidden),
+    },
+    ...(timeline.tracks ?? []).map((track) => ({
+      ...track,
+      unassignedCels: track.unassignedCels ?? [],
+      hidden: Boolean(track.hidden),
+    })),
   ];
 }
 
@@ -291,7 +332,12 @@ export function setActiveTrack(timeline: AnimationTimeline, trackId: string): An
 export function trackView(timeline: AnimationTimeline, trackId = getActiveTrackId(timeline)): AnimationTimeline {
   if (trackId === MAIN_TRACK_ID) return timeline;
   const track = timeline.tracks?.find((item) => item.id === trackId);
-  return { ...timeline, cels: track?.cels ?? {} };
+  const { unassignedCels: _mainUnassigned, ...rest } = timeline;
+  return {
+    ...rest,
+    cels: track?.cels ?? {},
+    ...(track?.unassignedCels?.length ? { unassignedCels: track.unassignedCels } : {}),
+  };
 }
 
 /** Applies an edit of one track's view to the whole timeline. The other tracks keep their frames. */
@@ -310,20 +356,43 @@ export function putTrackView(
   trackId: string,
   view: AnimationTimeline
 ): AnimationTimeline {
-  if (trackId === MAIN_TRACK_ID) return view;
+  if (trackId === MAIN_TRACK_ID) {
+    if (view.unassignedCels && view.unassignedCels.length === 0) {
+      const { unassignedCels: _empty, ...clean } = view;
+      return clean;
+    }
+    return view;
+  }
+  const existing = timeline.tracks?.find((track) => track.id === trackId);
+  const nextUnassigned = view.unassignedCels?.length ? view.unassignedCels : undefined;
   // A step or a setting keeps the same arrays, so nothing has to be compared or drawn again.
-  const same = timeline.tracks?.find((track) => track.id === trackId)?.cels === view.cels;
+  const same = existing?.cels === view.cels && existing?.unassignedCels === nextUnassigned;
+  const { unassignedCels: _viewUnassigned, ...viewBase } = view;
   return {
-    ...view,
+    ...viewBase,
     cels: timeline.cels,
+    ...(timeline.unassignedCels?.length ? { unassignedCels: timeline.unassignedCels } : {}),
     tracks: same
       ? timeline.tracks
-      : timeline.tracks?.map((track) => (track.id === trackId ? { ...track, cels: view.cels } : track)),
+      : timeline.tracks?.map((track) => {
+          if (track.id !== trackId) return track;
+          const { unassignedCels: _old, ...trackBase } = track;
+          return { ...trackBase, cels: view.cels, ...(nextUnassigned ? { unassignedCels: nextUnassigned } : {}) };
+        }),
   };
 }
 
-export function findTrackOfLayer(timeline: AnimationTimeline, layerId: string): string | null {
+/** Track that currently exposes `layerId` on at least one frame, or null when unassigned/non-cel. */
+export function findExposedTrackOfLayer(timeline: AnimationTimeline, layerId: string): string | null {
   return listAnimationTracks(timeline).find((track) => Object.values(track.cels).includes(layerId))?.id ?? null;
+}
+
+export function findTrackOfLayer(timeline: AnimationTimeline, layerId: string): string | null {
+  return (
+    findExposedTrackOfLayer(timeline, layerId) ??
+    listAnimationTracks(timeline).find((track) => track.unassignedCels.includes(layerId))?.id ??
+    null
+  );
 }
 
 /**
@@ -342,9 +411,44 @@ export function isStrokeBlockedByHiddenTrack(
   return !isMaskStroke && active.hidden && owners.some((track) => track !== active);
 }
 
-/** Every drawing of every track, hidden ones included. */
-export function getTimelineCelIds(timeline: AnimationTimeline): string[] {
+/** Drawings currently assigned to at least one frame on any track. */
+export function getExposedCelIds(timeline: AnimationTimeline): string[] {
   return [...new Set(listAnimationTracks(timeline).flatMap((track) => Object.values(track.cels)))].filter(Boolean);
+}
+
+/** Drawings belonging to the timeline that are currently assigned to no frame. */
+export function getUnassignedCelIds(
+  timeline: AnimationTimeline,
+  validLayerIds?: ReadonlySet<string>,
+  trackId?: string
+): string[] {
+  const exposed = new Set(getExposedCelIds(timeline));
+  const tracks = trackId
+    ? listAnimationTracks(timeline).filter((t) => t.id === trackId)
+    : listAnimationTracks(timeline);
+  return [
+    ...new Set(
+      tracks
+        .flatMap((t) => t.unassignedCels)
+        .filter((id) => Boolean(id) && !exposed.has(id) && (!validLayerIds || validLayerIds.has(id)))
+    ),
+  ];
+}
+
+export function isUnassignedCel(
+  timeline: AnimationTimeline | null | undefined,
+  layerId: string
+): boolean {
+  return Boolean(timeline && layerId && getUnassignedCelIds(timeline).includes(layerId));
+}
+
+/** Every drawing of every track, hidden and unassigned ones included. */
+export function getTimelineCelIds(timeline: AnimationTimeline): string[] {
+  return [
+    ...new Set(
+      listAnimationTracks(timeline).flatMap((track) => [...Object.values(track.cels), ...track.unassignedCels])
+    ),
+  ].filter(Boolean);
 }
 
 /** The drawings on screen at `frame`: at most one for each visible track, lowest first. */
@@ -426,7 +530,7 @@ export function deleteAnimationTrack(
   const { mainTrackHidden, ...shown } = timeline;
   return {
     timeline: withTracks(rest.length ? timeline : shown, rest),
-    layerIds: [...new Set(Object.values(track.cels))],
+    layerIds: [...new Set([...Object.values(track.cels), ...(track.unassignedCels ?? [])])],
   };
 }
 
@@ -515,27 +619,50 @@ export function getTrackLayerChange(
   after: AnimationTimeline,
   layers: ReadonlyArray<LayerItem>
 ): LayerItem[] | null {
-  if (before.cels === after.cels && before.tracks === after.tracks) return null;
-  // Nothing can be deleted or change track when there is only ever one.
-  if (!before.tracks && !after.tracks) return null;
+  if (
+    before.cels === after.cels &&
+    before.tracks === after.tracks &&
+    before.unassignedCels === after.unassignedCels
+  ) {
+    return null;
+  }
+  const hadUnassigned =
+    Boolean(before.unassignedCels?.length) ||
+    Boolean(before.tracks?.some((t) => t.unassignedCels?.length));
+  // Nothing can be deleted or change track when there is only ever one track and no unassigned drawings.
+  if (!before.tracks && !after.tracks && !hadUnassigned) return null;
   const kept = new Set(listAnimationTracks(after).map((track) => track.id));
   const drawn = new Set(getTimelineCelIds(after));
-  const gone = new Set(
-    listAnimationTracks(before)
-      .filter((track) => !kept.has(track.id))
-      .flatMap((track) => Object.values(track.cels))
-      .filter((id) => !drawn.has(id))
-  );
-  let next = layers.filter((layer) => !gone.has(layer.id) || isBackgroundAnimationLayer(layer));
+  const fromDeletedTracks = listAnimationTracks(before)
+    .filter((track) => !kept.has(track.id))
+    .flatMap((track) => [...Object.values(track.cels), ...track.unassignedCels])
+    .filter((id) => !drawn.has(id));
+  const fromDeletedUnassigned = listAnimationTracks(before)
+    .flatMap((track) => track.unassignedCels)
+    .filter((id) => !drawn.has(id));
+  const gone = new Set([...fromDeletedTracks, ...fromDeletedUnassigned]);
+  let next = [...layers];
+  if (gone.size > 0) {
+    // Never delete Background or leave the document with zero layers.
+    const removable = next.filter((layer) => gone.has(layer.id) && !isBackgroundAnimationLayer(layer));
+    if (removable.length > 0 && next.length - removable.length >= 1) {
+      const removeIds = new Set(removable.map((l) => l.id));
+      next = next.filter((layer) => !removeIds.has(layer.id));
+    }
+  }
   let changed = next.length !== layers.length;
-  const trackBefore = new Map(
-    listAnimationTracks(before).flatMap((track) => Object.values(track.cels).map((id) => [id, track.id] as const))
-  );
+  const trackBefore = new Map<string, string>();
+  for (const track of listAnimationTracks(before)) {
+    for (const id of Object.values(track.cels)) trackBefore.set(id, track.id);
+    for (const id of track.unassignedCels) {
+      if (!trackBefore.has(id)) trackBefore.set(id, track.id);
+    }
+  }
   const restacked = new Set<string>();
   for (const track of listAnimationTracks(after)) {
     for (const [frame, id] of Object.entries(track.cels)) {
       const from = trackBefore.get(id);
-      // Once per drawing: a held one has several frames.
+      // Once per drawing: a held or reused one has several frames.
       if (from === undefined || from === track.id || restacked.has(id)) continue;
       const layer = next.find((item) => item.id === id);
       if (!layer) continue;
@@ -755,6 +882,478 @@ export function removeCelSpanAtFrame(
   };
 }
 
+export interface UnassignCelResult {
+  timeline: AnimationTimeline;
+  layerId: string;
+  startFrame: number;
+  duration: number;
+  /** True when the removed exposure was the drawing's last remaining one on the timeline. */
+  wasLastExposure: boolean;
+}
+
+/**
+ * Removes the contiguous exposure at `frame` on `trackId` without deleting the drawing layer.
+ * When that was the drawing's last exposure, keeps its ID in the track's `unassignedCels` so
+ * the compositor, exports, save/reopen and collab continue hiding it until reassigned or deleted.
+ */
+export function unassignCelSpan(
+  timeline: AnimationTimeline,
+  trackId: string,
+  frame: number,
+  validLayerIds?: ReadonlySet<string>
+): UnassignCelResult | null {
+  const view = trackView(timeline, trackId);
+  const span = getCelSpanAtFrame(view, frame, validLayerIds);
+  if (!span) return null;
+  const withoutSpan = removeCelSpanAtFrame(view, frame, validLayerIds);
+  const nextBase = putTrackView(timeline, trackId, withoutSpan);
+  const stillExposed = getExposedCelIds(nextBase).includes(span.layerId);
+  if (stillExposed) {
+    return {
+      timeline: nextBase,
+      layerId: span.layerId,
+      startFrame: span.startFrame,
+      duration: span.duration,
+      wasLastExposure: false,
+    };
+  }
+  const nextWithUnassigned = editAnimationTrack(nextBase, trackId, (track) => {
+    const existing = track.unassignedCels ?? [];
+    if (existing.includes(span.layerId)) return track;
+    return { ...track, unassignedCels: [...existing, span.layerId] };
+  });
+  return {
+    timeline: nextWithUnassigned,
+    layerId: span.layerId,
+    startFrame: span.startFrame,
+    duration: span.duration,
+    wasLastExposure: true,
+  };
+}
+
+/**
+ * Removes every exposure of `layerId` AND removes it from every track's `unassignedCels`.
+ * Used when permanently deleting a drawing layer from the timeline.
+ */
+export function removeDrawingFromTimeline(
+  timeline: AnimationTimeline,
+  layerId: string
+): AnimationTimeline {
+  const stripCels = (cels: Record<number, string>): Record<number, string> => {
+    const entries = Object.entries(cels);
+    if (!entries.some(([, id]) => id === layerId)) return cels;
+    const next: Record<number, string> = {};
+    for (const [k, v] of entries) {
+      if (v !== layerId) next[Number(k)] = v;
+    }
+    return next;
+  };
+  const stripUnassigned = (list?: string[]): string[] | undefined => {
+    if (!list || !list.includes(layerId)) return list;
+    const next = list.filter((id) => id !== layerId);
+    return next.length > 0 ? next : undefined;
+  };
+
+  const nextMainCels = stripCels(timeline.cels);
+  const nextMainUnassigned = stripUnassigned(timeline.unassignedCels);
+  let changed = nextMainCels !== timeline.cels || nextMainUnassigned !== timeline.unassignedCels;
+
+  let nextTracks = timeline.tracks;
+  if (timeline.tracks) {
+    let tracksChanged = false;
+    const mapped = timeline.tracks.map((track) => {
+      const cels = stripCels(track.cels);
+      const unassignedCels = stripUnassigned(track.unassignedCels);
+      if (cels === track.cels && unassignedCels === track.unassignedCels) return track;
+      tracksChanged = true;
+      const { unassignedCels: _old, ...rest } = track;
+      return { ...rest, cels, ...(unassignedCels ? { unassignedCels } : {}) };
+    });
+    if (tracksChanged) {
+      nextTracks = mapped;
+      changed = true;
+    }
+  }
+
+  if (!changed) return timeline;
+  const { unassignedCels: _oldMain, ...base } = timeline;
+  return {
+    ...base,
+    cels: nextMainCels,
+    ...(nextMainUnassigned ? { unassignedCels: nextMainUnassigned } : {}),
+    ...(nextTracks ? { tracks: nextTracks } : {}),
+  };
+}
+
+/** Unique drawing IDs on `trackId` (exposed in frame order, then unassigned on that track). */
+export function getTrackDrawingIds(
+  timeline: AnimationTimeline,
+  trackId: string,
+  validLayerIds?: ReadonlySet<string>
+): string[] {
+  const track = listAnimationTracks(timeline).find((t) => t.id === trackId);
+  if (!track) return [];
+  const exposed = getCelSpans(trackView(timeline, trackId), validLayerIds).map((s) => s.layerId);
+  const unassigned = track.unassignedCels.filter((id) => !validLayerIds || validLayerIds.has(id));
+  return [...new Set([...exposed, ...unassigned])];
+}
+
+function stripUnassignedIds(timeline: AnimationTimeline, ids: ReadonlySet<string>): AnimationTimeline {
+  if (ids.size === 0) return timeline;
+  const clean = (list?: string[]) => {
+    if (!list || !list.some((id) => ids.has(id))) return list;
+    const next = list.filter((id) => !ids.has(id));
+    return next.length > 0 ? next : undefined;
+  };
+  const mainNext = clean(timeline.unassignedCels);
+  let tracksChanged = false;
+  const tracksNext = timeline.tracks?.map((track) => {
+    const u = clean(track.unassignedCels);
+    if (u === track.unassignedCels) return track;
+    tracksChanged = true;
+    const { unassignedCels: _old, ...rest } = track;
+    return u ? { ...rest, unassignedCels: u } : rest;
+  });
+  if (mainNext === timeline.unassignedCels && !tracksChanged) return timeline;
+  const { unassignedCels: _oldMain, ...base } = timeline;
+  return {
+    ...base,
+    ...(mainNext ? { unassignedCels: mainNext } : {}),
+    ...(tracksNext ? { tracks: tracksNext } : {}),
+  };
+}
+
+export interface AssignExistingCelResult {
+  timeline: AnimationTimeline;
+  startFrame: number;
+  duration: number;
+  layerId: string;
+  /** True when the drawing is also exposed at another frame on this track. */
+  reused: boolean;
+  /** True when the drawing came from unassigned drawings. */
+  wasUnassigned: boolean;
+}
+
+/**
+ * Assigns an existing drawing layer to `frame` on `trackId` without overwriting other drawings.
+ * Refuses layers currently exposed on another track; allows unassigned drawings on any track.
+ */
+export function assignExistingCelAtFrame(
+  timeline: AnimationTimeline,
+  trackId: string,
+  frame: number,
+  layerId: string,
+  duration?: number,
+  validLayerIds?: ReadonlySet<string>
+): AssignExistingCelResult | null {
+  if (!layerId || !listAnimationTracks(timeline).some((t) => t.id === trackId)) return null;
+  if (validLayerIds && !validLayerIds.has(layerId)) return null;
+  const exposedTrack = findExposedTrackOfLayer(timeline, layerId);
+  if (exposedTrack && exposedTrack !== trackId) return null;
+
+  const targetFrame = Math.max(0, Math.min(MAX_ANIMATION_FRAMES - 1, Math.floor(frame)));
+  const view = trackView(timeline, trackId);
+  const spans = getCelSpans(view, validLayerIds);
+  const enclosingIdx = spans.findIndex(
+    (s) => targetFrame >= s.startFrame && targetFrame < s.startFrame + s.duration
+  );
+
+  const wasUnassigned = isUnassignedCel(timeline, layerId);
+  const alreadyExposedOnTrack = exposedTrack === trackId;
+
+  let placedSpans: Array<{ startFrame: number; duration: number; layerId: string }>;
+  let placedDuration: number;
+  let maxEnd: number;
+
+  if (enclosingIdx >= 0 && targetFrame > spans[enclosingIdx].startFrame) {
+    // Strictly inside an existing multi-frame exposure: trim left part and insert at targetFrame.
+    const enclosing = spans[enclosingIdx];
+    const leftDuration = targetFrame - enclosing.startFrame;
+    const defaultDur = enclosing.startFrame + enclosing.duration - targetFrame;
+    placedDuration = duration !== undefined ? Math.max(1, Math.floor(duration)) : defaultDur;
+    if (targetFrame + placedDuration > MAX_ANIMATION_FRAMES) return null;
+
+    const before = spans
+      .slice(0, enclosingIdx)
+      .map((s) => ({ startFrame: s.startFrame, duration: s.duration, layerId: s.layerId }));
+    const after = spans.slice(enclosingIdx + 1);
+    let cursor = targetFrame + placedDuration;
+    const pushedAfter: Array<{ startFrame: number; duration: number; layerId: string }> = [];
+    for (const s of after) {
+      const nextStart = Math.max(s.startFrame, cursor);
+      pushedAfter.push({ startFrame: nextStart, duration: s.duration, layerId: s.layerId });
+      cursor = nextStart + s.duration;
+    }
+    if (cursor > MAX_ANIMATION_FRAMES) return null;
+    placedSpans = [
+      ...before,
+      { startFrame: enclosing.startFrame, duration: leftDuration, layerId: enclosing.layerId },
+      { startFrame: targetFrame, duration: placedDuration, layerId },
+      ...pushedAfter,
+    ];
+    maxEnd = cursor;
+  } else {
+    placedDuration = duration !== undefined ? Math.max(1, Math.floor(duration)) : 1;
+    const inserted = rippleInsertSpanAt(spans, targetFrame, placedDuration, layerId);
+    if (!inserted) return null;
+    placedSpans = inserted.spans;
+    maxEnd = inserted.maxEnd;
+  }
+
+  const cleaned = stripUnassignedIds(timeline, new Set([layerId]));
+  const updated = editAnimationTrack(cleaned, trackId, (track) => ({
+    ...track,
+    totalFrames: Math.max(cleaned.totalFrames, maxEnd),
+    currentFrame: targetFrame,
+    cels: buildCelsRecordFromSpans(placedSpans),
+  }));
+  return {
+    timeline: updated,
+    startFrame: targetFrame,
+    duration: placedDuration,
+    layerId,
+    reused: alreadyExposedOnTrack,
+    wasUnassigned,
+  };
+}
+
+/*
+ * Ink that belongs to a sketch drawing is its own drawing, on a track above the sketch's, held on
+ * the same frames. Its ID names the sketch, so a later call finds it after the artist has retimed.
+ */
+const INK_TRACK_NAME = 'Ink';
+const INK_CEL_ID_RE = /^layer-cel-ink-(.+)-[a-z0-9]+$/;
+
+export const newInkCelId = (sketchId: string) =>
+  `layer-cel-ink-${sketchId}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** The sketch an ink cel was made for, or null for any other layer. */
+export const getInkedSketchId = (layerId: string): string | null => INK_CEL_ID_RE.exec(layerId)?.[1] ?? null;
+
+/**
+ * The frames a layer can be seen on, as far as the timeline decides it: those of its own drawing and
+ * of every drawing folder around it. Null when neither is a drawing.
+ */
+export function getShownFrames(
+  timeline: AnimationTimeline,
+  layers: ReadonlyArray<Pick<LayerItem, 'id' | 'parentId'>>,
+  layerId: string
+): number[] | null {
+  const drawings = new Set(getTimelineCelIds(timeline));
+  const tracks = listAnimationTracks(timeline);
+  let frames: number[] | null = null;
+  const seen = new Set<string>();
+  for (let id: string | null = layerId; id && !seen.has(id); id = layers.find((l) => l.id === id)?.parentId ?? null) {
+    seen.add(id);
+    if (!drawings.has(id)) continue;
+    const drawing: string = id;
+    const own = tracks.flatMap((track) => framesOf(track.cels, drawing));
+    frames = frames === null ? own : frames.filter((f) => own.includes(f));
+  }
+  return frames && [...frames].sort((a, b) => a - b);
+}
+
+const framesOf = (cels: Record<number, string>, layerId: string) =>
+  Object.keys(cels).map(Number).filter((f) => cels[f] === layerId).sort((a, b) => a - b);
+
+export interface InkExposure {
+  /** The very same object when the ink already is where it belongs. */
+  timeline: AnimationTimeline;
+  trackId: string;
+  trackName: string;
+  frames: number[];
+}
+
+/**
+ * Holds `inkId` on exactly the frames of `sketchId`, without displacing any other drawing: it stays
+ * on its track if that has room, else goes to the Ink track right above the sketch's, made when
+ * there is none with room. 'unassigned' when the sketch is on no frame, 'full' when no track is left.
+ */
+export function exposeWithSketch(
+  timeline: AnimationTimeline,
+  sketchId: string,
+  inkId: string
+): InkExposure | 'unassigned' | 'full' {
+  const tracks = listAnimationTracks(timeline);
+  const at = tracks.findIndex((track) => Object.values(track.cels).includes(sketchId));
+  if (at < 0) return 'unassigned';
+  const frames = framesOf(tracks[at].cels, sketchId);
+  const room = (track: AnimationTrackInfo | undefined) =>
+    Boolean(track && !track.hidden && frames.every((f) => track.cels[f] === undefined || track.cels[f] === inkId));
+  const own = tracks.find((track) => Object.values(track.cels).includes(inkId) || track.unassignedCels.includes(inkId));
+  if (own && room(own) && framesOf(own.cels, inkId).join() === frames.join()) {
+    return { timeline, trackId: own.id, trackName: own.name ?? '', frames };
+  }
+  const above = tracks[at + 1];
+  let target = own && room(own) ? own : above?.name === INK_TRACK_NAME && room(above) ? above : undefined;
+  let next = removeDrawingFromTimeline(timeline, inkId);
+  let trackId = target?.id;
+  let trackName = target?.name ?? '';
+  if (trackId === undefined) {
+    const extra = next.tracks ?? [];
+    if (extra.length + 1 >= MAX_ANIMATION_TRACKS) return 'full';
+    trackId = nextTrackId(new Set([MAIN_TRACK_ID, ...extra.map((track) => track.id)]));
+    trackName = INK_TRACK_NAME;
+    // The main track is below all of `tracks`, so this index is right above the sketch's track.
+    next = withTracks(next, [...extra.slice(0, at), { id: trackId, name: trackName, cels: {} }, ...extra.slice(at)]);
+  }
+  next = editAnimationTrack(next, trackId, (view) => ({
+    ...view,
+    cels: { ...view.cels, ...Object.fromEntries(frames.map((f) => [f, inkId])) },
+  }));
+  return { timeline: next, trackId, trackName, frames };
+}
+
+/**
+ * A timing change with the ink of the changed sketches taken along. Only ink that stood on exactly
+ * its sketch's frames follows: ink the artist has placed otherwise stays, and so does the ink of a
+ * sketch that is taken off the timeline, which is what one does once a drawing is clean.
+ */
+export function followInk(before: AnimationTimeline | null | undefined, after: AnimationTimeline): AnimationTimeline {
+  if (!before || before === after) return after;
+  const frames = (timeline: AnimationTimeline, id: string) =>
+    listAnimationTracks(timeline).flatMap((track) => framesOf(track.cels, id)).join();
+  const moving = getExposedCelIds(after).flatMap((ink) => {
+    const sketch = getInkedSketchId(ink);
+    if (!sketch) return [];
+    const was = frames(before, sketch);
+    const now = frames(after, sketch);
+    if (!was || !now || frames(before, ink) !== was || frames(after, ink) === now) return [];
+    return [{ ink, sketch, now: now.split(',').map(Number), track: findExposedTrackOfLayer(after, ink)! }];
+  });
+  if (moving.length === 0) return after;
+  let next = after;
+  // All off first: one ink's new frames can be another's old ones.
+  for (const { ink, track } of moving) {
+    next = editAnimationTrack(next, track, (view) => ({
+      ...view,
+      cels: Object.fromEntries(Object.entries(view.cels).filter(([, id]) => id !== ink)),
+    }));
+  }
+  for (const { ink, sketch, now, track } of moving) {
+    const cels = trackView(next, track).cels;
+    if (now.every((f) => cels[f] === undefined)) {
+      next = editAnimationTrack(next, track, (view) => ({
+        ...view,
+        cels: { ...view.cels, ...Object.fromEntries(now.map((f) => [f, ink])) },
+      }));
+      continue;
+    }
+    const placed = exposeWithSketch(next, sketch, ink);
+    // No room anywhere: ink on old frames is better than ink that is gone.
+    if (typeof placed === 'string') return after;
+    next = placed.timeline;
+  }
+  return next;
+}
+
+/** Raster layers and folders in stacking order (excluding Background) that can be assigned to frames. */
+export function getAssignableAnimationLayers(layers: ReadonlyArray<LayerItem>): LayerItem[] {
+  return layers.filter(
+    (layer) => (layer.type === 'raster' || layer.type === 'folder') && !isBackgroundAnimationLayer(layer)
+  );
+}
+
+/** True when starting animation on this document should offer "Assign Layers to Frames". */
+export function shouldOfferAssignLayersToFrames(layers: ReadonlyArray<LayerItem>): boolean {
+  return getAssignableAnimationLayers(layers).length >= 2 && recoverAnimationTimelineFromCelLayers([...layers]) === null;
+}
+
+export interface AssignLayersToFramesOptions {
+  layerIds: ReadonlyArray<string>;
+  order: 'top-first' | 'bottom-first';
+  startFrame: number;
+  framesPerLayer: number;
+  trackId?: string;
+  validLayerIds?: ReadonlySet<string>;
+}
+
+export interface AssignLayersToFramesResult {
+  timeline: AnimationTimeline;
+  assignedCount: number;
+  startFrame: number;
+  endFrame: number;
+  truncatedCount: number;
+}
+
+/**
+ * Assigns chosen layers sequentially onto a track starting at `startFrame`.
+ * Any existing drawings on that track whose last exposure is overwritten move to `unassignedCels`.
+ */
+export function assignLayersToFrames(
+  timeline: AnimationTimeline,
+  options: AssignLayersToFramesOptions
+): AssignLayersToFramesResult {
+  const trackId = options.trackId ?? getActiveTrackId(timeline);
+  const startFrame = Math.max(0, Math.min(MAX_ANIMATION_FRAMES - 1, Math.floor(options.startFrame)));
+  const framesPerLayer = Math.max(1, Math.min(MAX_ANIMATION_FRAMES, Math.floor(options.framesPerLayer)));
+  if (!listAnimationTracks(timeline).some((t) => t.id === trackId)) {
+    return { timeline, assignedCount: 0, startFrame, endFrame: startFrame, truncatedCount: 0 };
+  }
+
+  const ordered = options.order === 'bottom-first' ? [...options.layerIds].reverse() : [...options.layerIds];
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ordered) {
+    if (!id || seen.has(id)) continue;
+    if (options.validLayerIds && !options.validLayerIds.has(id)) continue;
+    const exposedOn = findExposedTrackOfLayer(timeline, id);
+    if (exposedOn && exposedOn !== trackId) continue;
+    seen.add(id);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0) {
+    return { timeline, assignedCount: 0, startFrame, endFrame: startFrame, truncatedCount: 0 };
+  }
+
+  const view = trackView(timeline, trackId);
+  const prevExposed = new Set(Object.values(view.cels));
+  const nextCels: Record<number, string> = { ...view.cels };
+
+  let cursor = startFrame;
+  let assignedCount = 0;
+  let truncatedCount = 0;
+  const assignedIds = new Set<string>();
+  for (const id of uniqueIds) {
+    if (cursor + framesPerLayer > MAX_ANIMATION_FRAMES) {
+      truncatedCount += 1;
+      continue;
+    }
+    for (let offset = 0; offset < framesPerLayer; offset++) {
+      nextCels[cursor + offset] = id;
+    }
+    cursor += framesPerLayer;
+    assignedCount += 1;
+    assignedIds.add(id);
+  }
+  if (assignedCount === 0) {
+    return { timeline, assignedCount: 0, startFrame, endFrame: startFrame, truncatedCount };
+  }
+
+  const remainingExposed = new Set(Object.values(nextCels));
+  const displaced = [...prevExposed].filter((id) => !remainingExposed.has(id) && !assignedIds.has(id));
+  const cleaned = stripUnassignedIds(timeline, assignedIds);
+  const nextTimeline = editAnimationTrack(cleaned, trackId, (track) => {
+    const mergedUnassigned = [...new Set([...(track.unassignedCels ?? []), ...displaced])];
+    const { unassignedCels: _old, ...rest } = track;
+    return {
+      ...rest,
+      totalFrames: Math.max(cleaned.totalFrames, cursor),
+      currentFrame: startFrame,
+      cels: nextCels,
+      ...(mergedUnassigned.length > 0 ? { unassignedCels: mergedUnassigned } : {}),
+    };
+  });
+
+  return {
+    timeline: nextTimeline,
+    assignedCount,
+    startFrame,
+    endFrame: cursor,
+    truncatedCount,
+  };
+}
+
 /**
  * Changes the frame count (exposure/hold duration) of the cel span covering `frameInSpan`.
  * - Shrinking trims trailing frames (minimum 1 frame), leaving empty frames for in-betweens
@@ -850,7 +1449,8 @@ export function moveCelSpan(
   timeline: AnimationTimeline,
   sourceFrame: number,
   targetStartFrame: number,
-  validLayerIds?: ReadonlySet<string>
+  validLayerIds?: ReadonlySet<string>,
+  gap: MoveCelGapMode = 'leave'
 ): AnimationTimeline {
   const spans = getCelSpans(timeline, validLayerIds);
   const srcIdx = spans.findIndex(
@@ -860,15 +1460,74 @@ export function moveCelSpan(
 
   const moving = spans[srcIdx];
   const dur = moving.duration;
-  const dest = Math.max(0, Math.min(MAX_ANIMATION_FRAMES - dur, Math.floor(targetStartFrame)));
+  const maxDest = gap === 'hold' ? MAX_ANIMATION_FRAMES - 1 : MAX_ANIMATION_FRAMES - dur;
+  const dest = Math.max(0, Math.min(maxDest, Math.floor(targetStartFrame)));
   if (!Number.isFinite(dest) || dest === moving.startFrame) return timeline;
+
+  if (gap === 'hold') {
+    const prev = srcIdx > 0 ? spans[srcIdx - 1] : null;
+    const next = srcIdx < spans.length - 1 ? spans[srcIdx + 1] : null;
+    const prevAdjacent = Boolean(prev && prev.startFrame + prev.duration === moving.startFrame);
+    const origEnd = moving.startFrame + dur;
+
+    // Delaying a cel before the next cel: extend the adjacent previous cel up to `dest` and keep
+    // the shot end / next cel fixed by shortening the moved cel if needed (never below 1 frame).
+    // If there was already an intentional gap before `moving` (or no cel before it), leave `prev` alone.
+    if (prevAdjacent && dest > moving.startFrame && (!next || dest < next.startFrame)) {
+      const ceiling = next ? next.startFrame : Math.max(timeline.totalFrames, origEnd);
+      const newDur = Math.max(1, Math.min(dur, ceiling - dest));
+      const placed = spans.map((s, idx) => {
+        if (idx === srcIdx - 1) {
+          return { startFrame: s.startFrame, duration: dest - s.startFrame, layerId: s.layerId };
+        }
+        if (idx === srcIdx) {
+          return { startFrame: dest, duration: newDur, layerId: s.layerId };
+        }
+        return { startFrame: s.startFrame, duration: s.duration, layerId: s.layerId };
+      });
+      return {
+        ...timeline,
+        totalFrames: Math.max(timeline.totalFrames, dest + newDur),
+        currentFrame: dest,
+        cels: buildCelsRecordFromSpans(placed),
+      };
+    }
+
+    // Pulling a cel earlier into its adjacent previous cel's hold: trim `prev` (min 1f) and keep
+    // `moving`'s end fixed so no empty frames open behind it.
+    if (dest < moving.startFrame && prev && prevAdjacent && dest > prev.startFrame) {
+      const placed = spans.map((s, idx) => {
+        if (idx === srcIdx - 1) {
+          return { startFrame: s.startFrame, duration: dest - s.startFrame, layerId: s.layerId };
+        }
+        if (idx === srcIdx) {
+          return { startFrame: dest, duration: origEnd - dest, layerId: s.layerId };
+        }
+        return { startFrame: s.startFrame, duration: s.duration, layerId: s.layerId };
+      });
+      return {
+        ...timeline,
+        currentFrame: dest,
+        cels: buildCelsRecordFromSpans(placed),
+      };
+    }
+  }
 
   const others = spans.filter((_, i) => i !== srcIdx);
   const overlapping = others.filter((s) => spansOverlap(dest, dur, s.startFrame, s.duration));
 
   // Case 1: Free placement into empty frames
   if (overlapping.length === 0) {
-    const placed = [...others, { startFrame: dest, duration: dur, layerId: moving.layerId }].sort(
+    const prev = srcIdx > 0 ? spans[srcIdx - 1] : null;
+    const prevAdjacent = gap === 'hold' && Boolean(prev && prev.startFrame + prev.duration === moving.startFrame);
+    const adjustedOthers = prevAdjacent && dest > moving.startFrame
+      ? others.map((s) =>
+          s.startFrame === prev!.startFrame
+            ? { startFrame: s.startFrame, duration: s.duration + dur, layerId: s.layerId }
+            : { startFrame: s.startFrame, duration: s.duration, layerId: s.layerId }
+        )
+      : others;
+    const placed = [...adjustedOthers, { startFrame: dest, duration: dur, layerId: moving.layerId }].sort(
       (a, b) => a.startFrame - b.startFrame
     );
     return {
@@ -915,13 +1574,22 @@ export function moveCelSpan(
     }
 
     // Sparse move right: never split an existing cel span in half
-    const enclosing = others.find(
+    const prev = srcIdx > 0 ? spans[srcIdx - 1] : null;
+    const prevAdjacent = gap === 'hold' && Boolean(prev && prev.startFrame + prev.duration === moving.startFrame);
+    const adjustedOthers = prevAdjacent
+      ? others.map((s) =>
+          s.startFrame === prev!.startFrame
+            ? { startFrame: s.startFrame, duration: s.duration + dur, layerId: s.layerId }
+            : { startFrame: s.startFrame, duration: s.duration, layerId: s.layerId }
+        )
+      : others;
+    const enclosing = adjustedOthers.find(
       (s) => dest > s.startFrame && dest < s.startFrame + s.duration
     );
     const insertStart = enclosing ? enclosing.startFrame + enclosing.duration : dest;
 
-    const before = others.filter((s) => s.startFrame + s.duration <= insertStart);
-    const after = others.filter((s) => s.startFrame + s.duration > insertStart);
+    const before = adjustedOthers.filter((s) => s.startFrame + s.duration <= insertStart);
+    const after = adjustedOthers.filter((s) => s.startFrame + s.duration > insertStart);
     let cursor = insertStart + dur;
     const pushedAfter: Array<{ startFrame: number; duration: number; layerId: string }> = [];
     for (const s of after) {
@@ -982,14 +1650,17 @@ export function nudgeCelSpan(
   timeline: AnimationTimeline,
   sourceFrame: number,
   direction: -1 | 1,
-  validLayerIds?: ReadonlySet<string>
+  validLayerIds?: ReadonlySet<string>,
+  gap: MoveCelGapMode = 'leave'
 ): AnimationTimeline {
   const span = getCelSpanAtFrame(timeline, sourceFrame, validLayerIds);
   if (!span) return timeline;
-  const maxStart = Math.max(0, timeline.totalFrames - span.duration);
+  const maxStart = gap === 'hold'
+    ? Math.max(0, timeline.totalFrames - 1)
+    : Math.max(0, timeline.totalFrames - span.duration);
   const targetStart = span.startFrame + direction;
   if (targetStart < 0 || targetStart > maxStart) return timeline;
-  return moveCelSpan(timeline, span.startFrame, targetStart, validLayerIds);
+  return moveCelSpan(timeline, span.startFrame, targetStart, validLayerIds, gap);
 }
 
 function rippleInsertSpanAt(
@@ -1118,6 +1789,7 @@ export function getCelInsertAvailability(
       canDuplicateAfter: false,
       canDuplicateSplitHalfway: false,
       canDuplicateSplitAtCurrentFrame: false,
+      canMakeIndependent: false,
     };
   }
 
@@ -1129,6 +1801,7 @@ export function getCelInsertAvailability(
     span.duration >= 2 &&
     timeline.currentFrame > span.startFrame &&
     timeline.currentFrame < span.startFrame + span.duration;
+  const canMakeIndependent = spans.filter((s) => s.layerId === span.layerId).length >= 2;
 
   return {
     hasTargetSpan: true,
@@ -1138,13 +1811,14 @@ export function getCelInsertAvailability(
     canDuplicateAfter: canAfter,
     canDuplicateSplitHalfway: canSplitHalfway,
     canDuplicateSplitAtCurrentFrame: canSplitAtCurrentFrame,
+    canMakeIndependent,
   };
 }
 
 /**
- * Applies one of the six Add / Split / Duplicate cel operations relative to the cel span at `targetFrame`.
+ * Applies one of the Add / Split / Duplicate / Make Independent cel operations relative to the cel span at `targetFrame`.
  * The caller supplies `newLayerId` (either a fresh blank layer for `add-*` or a duplicated copy of
- * the target cel's layer for `duplicate-*`).
+ * the target cel's layer for `duplicate-*` / `make-independent`).
  */
 export function applyCelInsertAction(
   timeline: AnimationTimeline,
@@ -1160,6 +1834,24 @@ export function applyCelInsertAction(
   if (targetIdx < 0) return null;
 
   const span = spans[targetIdx];
+
+  if (mode === 'make-independent') {
+    const updatedSpans = spans.map((s, idx) => ({
+      startFrame: s.startFrame,
+      duration: s.duration,
+      layerId: idx === targetIdx ? newLayerId : s.layerId,
+    }));
+    return {
+      timeline: {
+        ...timeline,
+        currentFrame: span.startFrame,
+        cels: buildCelsRecordFromSpans(updatedSpans),
+      },
+      insertedStartFrame: span.startFrame,
+      insertedDuration: span.duration,
+      wasSplit: false,
+    };
+  }
 
   if (mode === 'add-after' || mode === 'duplicate-after') {
     const insertStart = span.startFrame + span.duration;

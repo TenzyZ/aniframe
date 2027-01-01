@@ -56,22 +56,52 @@ function spans(frames: number[]): string {
 const ranges = (frames: number[]) => `frame${frames.length === 1 ? '' : 's'} ${spans(frames)}`;
 
 interface Drawing {
+  layerId: string;
   trackId: string;
   track: string;
   start: number;
   hold: number;
 }
 
-/** Every drawing of every track, by layer ID. */
-function drawingsOf(timeline: AnimationTimeline, valid: ReadonlySet<string>): Map<string, Drawing> {
-  const found = new Map<string, Drawing>();
+/** Every exposure of every track, grouped by layer ID (preserving multi-exposure reuse). */
+function exposuresOf(timeline: AnimationTimeline, valid: ReadonlySet<string>): Map<string, Drawing[]> {
+  const found = new Map<string, Drawing[]>();
   for (const track of listAnimationTracks(timeline)) {
     for (const span of getCelSpans(trackView(timeline, track.id), valid)) {
-      if (found.has(span.layerId)) continue;
-      found.set(span.layerId, { trackId: track.id, track: trackName(track), start: span.startFrame, hold: span.duration });
+      const list = found.get(span.layerId) ?? [];
+      list.push({ layerId: span.layerId, trackId: track.id, track: trackName(track), start: span.startFrame, hold: span.duration });
+      found.set(span.layerId, list);
     }
   }
   return found;
+}
+
+/** Pairs before/after exposures of one layer: exact matches first, then changed ones in order. */
+function pairLayerExposures(beforeList: Drawing[], afterList: Drawing[]) {
+  const paired: Array<{ old: Drawing; now: Drawing }> = [];
+  const usedAfter = new Set<number>();
+  const unmatchedBefore: Drawing[] = [];
+  for (const b of beforeList) {
+    const exact = afterList.findIndex(
+      (a, idx) => !usedAfter.has(idx) && a.trackId === b.trackId && a.start === b.start && a.hold === b.hold
+    );
+    if (exact >= 0) {
+      usedAfter.add(exact);
+      paired.push({ old: b, now: afterList[exact] });
+    } else {
+      unmatchedBefore.push(b);
+    }
+  }
+  const unmatchedAfter = afterList.filter((_, idx) => !usedAfter.has(idx));
+  const countPairs = Math.min(unmatchedBefore.length, unmatchedAfter.length);
+  for (let i = 0; i < countPairs; i++) {
+    paired.push({ old: unmatchedBefore[i], now: unmatchedAfter[i] });
+  }
+  return {
+    paired,
+    removed: unmatchedBefore.slice(countPairs),
+    added: unmatchedAfter.slice(countPairs),
+  };
 }
 
 /** What changed in tracks and timing, in plain words. `focus` is the drawing the call was about. */
@@ -82,8 +112,8 @@ function changes(before: McpEditorSnapshot, after: McpEditorSnapshot, focus?: st
   const newValid = layerIds(after);
   const oldTracks = listAnimationTracks(from);
   const newTracks = listAnimationTracks(to);
-  const were = drawingsOf(from, oldValid);
-  const are = drawingsOf(to, newValid);
+  const wereByLayer = exposuresOf(from, oldValid);
+  const areByLayer = exposuresOf(to, newValid);
   const several = new Set([...oldTracks, ...newTracks].map((t) => t.id)).size > 1;
   const on = (track: string) => (several ? ` on "${track}"` : '');
   const lines: string[] = [];
@@ -94,7 +124,10 @@ function changes(before: McpEditorSnapshot, after: McpEditorSnapshot, focus?: st
   for (const track of oldTracks) {
     const now = newTracks.find((t) => t.id === track.id);
     if (!now) {
-      const drawings = [...were.values()].filter((d) => d.trackId === track.id).length;
+      const drawings = new Set([
+        ...[...wereByLayer.values()].flat().filter((d) => d.trackId === track.id).map((d) => d.layerId),
+        ...track.unassignedCels.filter((id) => oldValid.has(id)),
+      ]).size;
       lines.push(`Deleted the track "${trackName(track)}" and its ${count(drawings, 'drawing')}.`);
       continue;
     }
@@ -106,36 +139,65 @@ function changes(before: McpEditorSnapshot, after: McpEditorSnapshot, focus?: st
     lines.push(`Added the ${empty ? 'empty ' : ''}track "${trackName(track)}".`);
   }
 
-  const added = (d: Drawing) => `New drawing at frame ${d.start} (hold ${d.hold})${on(d.track)}.`;
-  const removed = (d: Drawing) => `Removed the drawing at frame ${d.start} (hold ${d.hold})${on(d.track)}.`;
-  const old = focus ? were.get(focus) : undefined;
-  const now = focus ? are.get(focus) : undefined;
-  if (old && now) {
-    const moved = old.trackId === now.trackId ? '' : ` It moved to the track "${now.track}".`;
-    lines.push(`The drawing at frame ${old.start} held ${old.hold}; it now starts at frame ${now.start} and holds ${now.hold}.${moved}`);
-  } else if (now) lines.push(added(now));
-  else if (old) lines.push(removed(old));
+  const allLayers = new Set([...wereByLayer.keys(), ...areByLayer.keys()]);
+  const allPaired: Array<{ old: Drawing; now: Drawing }> = [];
+  const allAdded: Drawing[] = [];
+  const allRemoved: Drawing[] = [];
+  for (const id of allLayers) {
+    const { paired, added, removed } = pairLayerExposures(wereByLayer.get(id) ?? [], areByLayer.get(id) ?? []);
+    allPaired.push(...paired);
+    allAdded.push(...added);
+    allRemoved.push(...removed);
+  }
+
+  const addedLine = (d: Drawing) =>
+    wereByLayer.has(d.layerId)
+      ? `Reused drawing at frame ${d.start} (hold ${d.hold})${on(d.track)}.`
+      : `New drawing at frame ${d.start} (hold ${d.hold})${on(d.track)}.`;
+  const removedLine = (d: Drawing) => `Removed the drawing at frame ${d.start} (hold ${d.hold})${on(d.track)}.`;
+
+  let focusPair: { old: Drawing; now: Drawing } | undefined;
+  let focusAdded: Drawing | undefined;
+  let focusRemoved: Drawing | undefined;
+  if (focus) {
+    focusPair =
+      allPaired.find((p) => p.old.layerId === focus && (p.old.start !== p.now.start || p.old.hold !== p.now.hold || p.old.trackId !== p.now.trackId)) ??
+      allPaired.find((p) => p.old.layerId === focus);
+    focusAdded = allAdded.find((d) => d.layerId === focus);
+    focusRemoved = allRemoved.find((d) => d.layerId === focus);
+    if (focusAdded) {
+      lines.push(addedLine(focusAdded));
+      focusPair = undefined;
+    } else if (focusRemoved && (!focusPair || (focusPair.old.start === focusPair.now.start && focusPair.old.hold === focusPair.now.hold))) {
+      lines.push(removedLine(focusRemoved));
+      focusPair = undefined;
+    } else if (focusPair) {
+      const { old, now } = focusPair;
+      const moved = old.trackId === now.trackId ? '' : ` It moved to the track "${now.track}".`;
+      lines.push(`The drawing at frame ${old.start} held ${old.hold}; it now starts at frame ${now.start} and holds ${now.hold}.${moved}`);
+    }
+  }
 
   const onDeletedTrack = (d: Drawing) => !newTracks.some((t) => t.id === d.trackId);
   const named = [
-    ...[...are].filter(([id]) => id !== focus && !were.has(id)).map(([, d]) => added(d)),
-    ...[...were].filter(([id, d]) => id !== focus && !are.has(id) && !onDeletedTrack(d)).map(([, d]) => removed(d)),
+    ...allAdded.filter((d) => d !== focusAdded).map(addedLine),
+    ...allRemoved.filter((d) => d !== focusRemoved && !onDeletedTrack(d)).map(removedLine),
   ];
   lines.push(...named.slice(0, MAX_NAMED));
   if (named.length > MAX_NAMED) lines.push(`And ${named.length - MAX_NAMED} more drawings added or removed.`);
 
   const shifts = new Map<number, Drawing[]>();
   const reheld: string[] = [];
-  for (const [id, d] of were) {
-    const next = are.get(id);
-    if (id === focus || !next) continue;
+  for (const pair of allPaired) {
+    if (pair === focusPair) continue;
+    const { old: d, now: next } = pair;
     if (next.start !== d.start) shifts.set(next.start - d.start, [...(shifts.get(next.start - d.start) ?? []), d]);
     else if (next.hold !== d.hold) {
       reheld.push(`The drawing at frame ${d.start} held ${d.hold}; it now holds ${next.hold}${on(next.track)}.`);
     }
   }
   for (const [shift, drawings] of shifts) {
-    const later = old && drawings.every((d) => d.start > old.start) ? 'later ' : '';
+    const later = focusPair && drawings.every((d) => d.start > focusPair.old.start) ? 'later ' : '';
     lines.push(
       `${drawings.length} ${later}drawing${drawings.length === 1 ? '' : 's'} moved ${count(Math.abs(shift), 'frame')} ` +
         `${shift > 0 ? 'later' : 'earlier'}.`
@@ -143,7 +205,7 @@ function changes(before: McpEditorSnapshot, after: McpEditorSnapshot, focus?: st
   }
   lines.push(...reheld.slice(0, MAX_NAMED));
   if (reheld.length > MAX_NAMED) lines.push(`And ${reheld.length - MAX_NAMED} more drawings changed hold.`);
-  if (old && now && shifts.size === 0) lines.push('No other drawing moved.');
+  if (focusPair && shifts.size === 0) lines.push('No other drawing moved.');
 
   for (const track of oldTracks) {
     const kept = newTracks.find((t) => t.id === track.id);
@@ -344,6 +406,10 @@ function aroundDrawing(tool: string, args: Record<string, unknown>, timeline: An
   const end = here && here.startFrame + here.duration - 1;
   const earlier = start === undefined ? undefined : start - 1;
   if (tool === 'cel_create') return { here, frames: [frame, frame - 1, start, end, next, frame + 1] };
+  if (tool === 'cel_assign') {
+    const dur = (args.duration as number | undefined) ?? 1;
+    return { here, frames: [frame, frame - 1, frame + dur - 1, start, next, frame + dur] };
+  }
   if (!here) return { here, frames: [frame] };
   if (tool === 'cel_hold') {
     const length = args.duration as number;
@@ -401,7 +467,7 @@ const onionView: LiveViewer = async (call) => {
       const why = timeline.onionSkin.enabled ? ' There is no other drawing to show as a ghost.' : '';
       return { image: null, text: facts + why, meta };
     }
-    const size = call.look === 'wide' ? 768 : 512;
+    const size = call.look === 'auto' ? 512 : 768;
     const picture = await render(call.adapter, snapshot.docId, size, frame);
     const drawn: Parameters<typeof addOnionGhosts>[1] = [];
     for (const ghost of ghosts) {
@@ -438,7 +504,7 @@ export const timelineView: LiveViewer = async (call) => {
     return strip(call, starts);
   }
   const { here, frames } = aroundDrawing(tool, args, timeline, valid);
-  const made = tool === 'cel_create' || tool === 'cel_duplicate';
+  const made = tool === 'cel_create' || tool === 'cel_duplicate' || tool === 'cel_assign';
   return strip(call, frames, (result) => (made ? (result.layerId as string) : here?.layerId));
 };
 
@@ -454,7 +520,8 @@ export const undoView: LiveViewer = async (call) => {
     return timelineBatchView(call, kept.frames);
   }
   const before = { ...current, layers: [...current.layers] };
-  const compare = await pixelView(call);
+  // What came back is told in front of one picture, so `both` is `wide` here.
+  const compare = await pixelView(call.look === 'both' ? { ...call, look: 'wide' } : call);
   return async (result) => {
     const view = await compare(result);
     const after = shownDocument(call);

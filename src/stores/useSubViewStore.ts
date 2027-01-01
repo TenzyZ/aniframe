@@ -56,6 +56,8 @@ export interface SubViewImageItem {
   zIndex: number;
   opacity: number; // 0.1..1.0
   locked: boolean;
+  /** An AI agent asked to pin it and the artist allowed it. */
+  addedByAgent?: boolean;
 }
 
 export interface SubViewStoreState {
@@ -65,6 +67,8 @@ export interface SubViewStoreState {
   boardTool: SubViewBoardTool;
   boardTransform: SubViewTransform;
   boardNeedsInitialFit: boolean;
+  /** A card the panel should bring into view once, when it can. Never stored. */
+  showCardId?: string | null;
   autoEyedropper: boolean;
   manualEyedropper: boolean;
   showList: boolean;
@@ -90,6 +94,7 @@ interface PersistedSubViewItem {
   zIndex?: number;
   opacity?: number;
   locked?: boolean;
+  addedByAgent?: boolean;
 }
 
 interface PersistedSubViewPayload {
@@ -351,6 +356,7 @@ export function loadSubViewState(): SubViewStoreState {
           typeof r.zIndex === 'number' && Number.isFinite(r.zIndex) ? Math.round(r.zIndex) : idx + 1,
         opacity: clampOpacity(typeof r.opacity === 'number' ? r.opacity : 1),
         locked: Boolean(r.locked),
+        ...(r.addedByAgent === true ? { addedByAgent: true } : {}),
       });
     }
 
@@ -461,6 +467,7 @@ export function saveSubViewState(state: SubViewStoreState): void {
       if (item.zIndex !== 1) entry.zIndex = item.zIndex;
       if (item.opacity !== 1) entry.opacity = item.opacity;
       if (item.locked) entry.locked = true;
+      if (item.addedByAgent) entry.addedByAgent = true;
       return entry;
     }),
   };
@@ -513,7 +520,7 @@ function getNextZIndex(items: readonly SubViewImageItem[]): number {
 
 export const subViewStoreActions = {
   addImages(
-    newItems: Array<{ name: string; src: string; width: number; height: number; id?: string }>,
+    newItems: Array<{ name: string; src: string; width: number; height: number; id?: string; addedByAgent?: boolean }>,
     options?: { dropBoardPoint?: BoardPoint | null }
   ): void {
     if (newItems.length === 0) return;
@@ -557,6 +564,7 @@ export const subViewStoreActions = {
         zIndex: nextZ++,
         opacity: 1,
         locked: false,
+        ...(item.addedByAgent ? { addedByAgent: true } : {}),
       };
     });
 

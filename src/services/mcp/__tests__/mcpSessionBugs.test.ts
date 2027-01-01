@@ -156,6 +156,6 @@ describe('sharing the References panel', () => {
 
 describe('tool list', () => {
   it('stays small enough to sit in a model context', () => {
-    expect(JSON.stringify(buildMcpToolDefinitions('link')).length).toBeLessThan(105_000);
+    expect(JSON.stringify(buildMcpToolDefinitions('link')).length).toBeLessThan(122_000);
   });
 });

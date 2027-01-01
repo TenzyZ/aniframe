@@ -776,6 +776,9 @@ impl Document {
         if let Some(r) = patch.is_reference {
             node.meta.is_reference = Some(r);
         }
+        if let Some(p) = patch.is_picture {
+            node.meta.is_picture = if p { Some(true) } else { None };
+        }
         if let Some(lbl) = patch.color_label {
             node.meta.color_label = Some(lbl);
         }
@@ -995,6 +998,12 @@ impl Document {
             .filter(|l| l.meta.layer_type == LayerType::Vector)
             .map(|l| (l.meta.id.clone(), l.meta.vector_strokes.clone()))
             .collect();
+        let existing_pictures: HashSet<LayerId> = self
+            .layers
+            .iter()
+            .filter(|l| l.meta.is_picture == Some(true))
+            .map(|l| l.meta.id.clone())
+            .collect();
         let mut existing_grids: HashMap<LayerId, SparseLayerGrid> = self
             .layers
             .drain(..)
@@ -1008,6 +1017,11 @@ impl Document {
                     if let Some(native) = strokes.get(&meta.id) {
                         meta.vector_strokes = native.clone();
                     }
+                }
+                if meta.is_picture.is_none() && existing_pictures.contains(&meta.id) {
+                    meta.is_picture = Some(true);
+                } else if meta.is_picture == Some(false) {
+                    meta.is_picture = None;
                 }
                 let fmt = TileFormat::Color32Bit;
                 let mut grid = existing_grids
@@ -1190,6 +1204,187 @@ impl Document {
                 "layer",
                 "Add Layer Mask",
                 Some(layer_id.to_string()),
+                before_layers,
+                before_active,
+                vec![before_grid],
+                vec![after_grid],
+                Vec::new(),
+                None,
+            );
+        }
+        Ok(updated)
+    }
+
+    /// Attaches an 8-bit layer mask to `target_layer_id` (including folders) shaped from the
+    /// alpha channel of `source_layer_id` in a single atomic history entry.
+    pub fn add_layer_mask_from_layer(
+        &mut self,
+        target_layer_id: &str,
+        source_layer_id: &str,
+        record_history: bool,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<LayerNodeMeta, String> {
+        if self.layer(target_layer_id).is_none() {
+            return Err(format!("Layer not found: {target_layer_id}"));
+        }
+        let Some(src_node) = self.layer(source_layer_id) else {
+            return Err(format!("Source layer not found: {source_layer_id}"));
+        };
+        let doc_rect = RectI32::new(0, 0, self.dimensions.width, self.dimensions.height);
+
+        // Collect tile-backed source indices: either the layer itself or visible descendants of a folder.
+        let source_indices: Vec<usize> = if src_node.meta.layer_type.is_folder_like() {
+            let mut descendants = Vec::new();
+            for (idx, layer) in self.layers.iter().enumerate() {
+                if !layer.meta.layer_type.has_tiles() {
+                    continue;
+                }
+                let mut cur = layer.meta.parent_id.as_deref();
+                let mut under = false;
+                while let Some(pid) = cur {
+                    if pid == source_layer_id {
+                        under = true;
+                        break;
+                    }
+                    cur = self.layer(pid).and_then(|p| p.meta.parent_id.as_deref());
+                }
+                if under && layer.meta.visible {
+                    descendants.push(idx);
+                }
+            }
+            descendants
+        } else {
+            let idx = self
+                .layers
+                .iter()
+                .position(|l| l.meta.id == source_layer_id)
+                .ok_or_else(|| format!("Source layer not found: {source_layer_id}"))?;
+            vec![idx]
+        };
+
+        let mut union_rect: Option<RectI32> = None;
+        for &idx in &source_indices {
+            if let Some(tb) = self.layers[idx].grid.tile_bounds() {
+                let clipped = tb.intersect(doc_rect);
+                if !clipped.is_empty() {
+                    union_rect = Some(match union_rect {
+                        Some(acc) => acc.union(clipped),
+                        None => clipped,
+                    });
+                }
+            }
+        }
+        let Some(rect) = union_rect else {
+            return Err("Nothing is painted on the source layer, so no mask was added.".to_string());
+        };
+
+        let px_count = (rect.width as usize) * (rect.height as usize);
+        let mut alpha = vec![0u8; px_count];
+        let mut any_opaque = false;
+        for &idx in &source_indices {
+            let rgba = self.layers[idx].grid.read_rgba8_rect(rect, false, scratch)?;
+            for (dst_a, px) in alpha.iter_mut().zip(rgba.chunks_exact(4)) {
+                let a = px[3];
+                if a > 0 {
+                    any_opaque = true;
+                    // Source-over alpha union when combining multiple layers inside a source folder.
+                    let inv = 255u32 - u32::from(*dst_a);
+                    let combined = u32::from(*dst_a) + ((u32::from(a) * inv + 127) / 255);
+                    *dst_a = combined.min(255) as u8;
+                }
+            }
+        }
+        if !any_opaque {
+            return Err("Nothing is painted on the source layer, so no mask was added.".to_string());
+        }
+
+        let before_layers: Vec<LayerNodeMeta> =
+            self.layers.iter().map(|l| l.meta.clone()).collect();
+        let before_active = self.active_layer_id.clone();
+        let node = self
+            .layer_mut(target_layer_id)
+            .ok_or_else(|| format!("Layer not found: {target_layer_id}"))?;
+        let before_grid = (target_layer_id.to_string(), node.grid.clone_cow());
+
+        node.grid.init_mask(0);
+        node.grid.write_mask8_rect(&alpha, rect, scratch)?;
+        node.meta.has_mask = true;
+        node.meta.mask_enabled = Some(true);
+        node.meta.mask_linked = Some(true);
+        node.meta.mask_version = Some(node.grid.mask_version);
+        let after_grid = (target_layer_id.to_string(), node.grid.clone_cow());
+        let updated = node.meta.clone();
+        self.dirty_for_render = true;
+
+        if record_history {
+            self.record_tree_history(
+                "layer",
+                "Add Layer Mask",
+                Some(target_layer_id.to_string()),
+                before_layers,
+                before_active,
+                vec![before_grid],
+                vec![after_grid],
+                Vec::new(),
+                None,
+            );
+        }
+        Ok(updated)
+    }
+
+    /// Attaches an 8-bit layer mask to `target_layer_id` (including folders) from the active
+    /// document selection mask in a single atomic history entry.
+    pub fn add_layer_mask_from_selection(
+        &mut self,
+        target_layer_id: &str,
+        record_history: bool,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<LayerNodeMeta, String> {
+        if self.layer(target_layer_id).is_none() {
+            return Err(format!("Layer not found: {target_layer_id}"));
+        }
+        let doc_rect = RectI32::new(0, 0, self.dimensions.width, self.dimensions.height);
+        let (rect, mask_bytes) = {
+            let Some(sel) = self.selection.as_ref() else {
+                return Err("No active selection to create a layer mask from.".to_string());
+            };
+            if sel.is_empty() {
+                return Err("No active selection to create a layer mask from.".to_string());
+            }
+            let rect = sel.bounds.intersect(doc_rect);
+            if rect.is_empty() {
+                return Err("No active selection to create a layer mask from.".to_string());
+            }
+            let bytes = sel.read_rect(rect);
+            if !bytes.iter().any(|&v| v > 0) {
+                return Err("No active selection to create a layer mask from.".to_string());
+            }
+            (rect, bytes)
+        };
+
+        let before_layers: Vec<LayerNodeMeta> =
+            self.layers.iter().map(|l| l.meta.clone()).collect();
+        let before_active = self.active_layer_id.clone();
+        let node = self
+            .layer_mut(target_layer_id)
+            .ok_or_else(|| format!("Layer not found: {target_layer_id}"))?;
+        let before_grid = (target_layer_id.to_string(), node.grid.clone_cow());
+
+        node.grid.init_mask(0);
+        node.grid.write_mask8_rect(&mask_bytes, rect, scratch)?;
+        node.meta.has_mask = true;
+        node.meta.mask_enabled = Some(true);
+        node.meta.mask_linked = Some(true);
+        node.meta.mask_version = Some(node.grid.mask_version);
+        let after_grid = (target_layer_id.to_string(), node.grid.clone_cow());
+        let updated = node.meta.clone();
+        self.dirty_for_render = true;
+
+        if record_history {
+            self.record_tree_history(
+                "layer",
+                "Add Layer Mask",
+                Some(target_layer_id.to_string()),
                 before_layers,
                 before_active,
                 vec![before_grid],
@@ -1521,6 +1716,10 @@ impl Document {
             &dst_before_impasto,
         ));
 
+        if self.layers[src_idx].meta.is_picture == Some(true) {
+            self.layers[dst_idx].meta.is_picture = Some(true);
+        }
+
         self.layers.remove(src_idx);
         self.active_layer_id = Some(dst_id.clone());
         self.dirty_for_render = true;
@@ -1582,6 +1781,10 @@ impl Document {
         }
 
         let folder_meta = self.layers[folder_idx].meta.clone();
+        let contains_picture = self
+            .layers
+            .iter()
+            .any(|l| to_remove.contains(&l.meta.id) && l.meta.is_picture == Some(true));
 
         struct MergeChildPlan {
             layer_idx: usize,
@@ -1855,6 +2058,9 @@ impl Document {
         new_meta.has_mask = folder_meta.has_mask;
         new_meta.mask_enabled = folder_meta.mask_enabled;
         new_meta.mask_linked = folder_meta.mask_linked;
+        if contains_picture {
+            new_meta.is_picture = Some(true);
+        }
         if !new_grid.impasto_tiles.is_empty() {
             new_meta.impasto_light = merged_impasto_light;
         }
@@ -2975,5 +3181,185 @@ mod background_color_tests {
             .read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None)
             .unwrap();
         assert_eq!(&px_transp[..4], &[0, 0, 0, 0]);
+    }
+
+    fn make_test_doc() -> Document {
+        let dims = CanvasDimensions { width: 16, height: 16, dpi: 72 };
+        Document::new_blank("d", "Test", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20)
+    }
+
+    #[test]
+    fn picture_flag_survives_duplicate_paint_and_undo() {
+        let mut doc = make_test_doc();
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, None);
+        assert_eq!(doc.layer("layer-bg-d").unwrap().meta.is_picture, None);
+
+        let mut pic_meta = LayerNodeMeta::new_raster("pic-1", "Photo");
+        pic_meta.is_picture = Some(true);
+        doc.add_layer(pic_meta, Some(0), true, false);
+        doc.layer_mut("pic-1")
+            .unwrap()
+            .grid
+            .write_rgba8_rect(&[200, 100, 50, 255], RectI32::new(0, 0, 1, 1), 128, None)
+            .unwrap();
+
+        // Painting on a picture layer leaves the flag.
+        doc.layer_mut("pic-1")
+            .unwrap()
+            .grid
+            .write_rgba8_rect(&[10, 20, 30, 255], RectI32::new(1, 0, 1, 1), 128, None)
+            .unwrap();
+        assert_eq!(doc.layer("pic-1").unwrap().meta.is_picture, Some(true));
+
+        // Duplicating a picture layer keeps the flag; duplicating a drawn layer stays None.
+        let copy = doc.duplicate_layer("pic-1", "pic-copy", true).unwrap();
+        assert_eq!(copy.is_picture, Some(true));
+        assert_eq!(doc.layer("pic-copy").unwrap().meta.is_picture, Some(true));
+
+        let drawn_copy = doc.duplicate_layer("layer-1-d", "drawn-copy", true).unwrap();
+        assert_eq!(drawn_copy.is_picture, None);
+
+        doc.undo();
+        assert!(doc.layer("drawn-copy").is_none());
+        doc.undo();
+        assert!(doc.layer("pic-copy").is_none());
+        doc.redo();
+        assert_eq!(doc.layer("pic-copy").unwrap().meta.is_picture, Some(true));
+    }
+
+    #[test]
+    fn picture_flag_propagates_through_merge_down_and_undo() {
+        let mut doc = make_test_doc();
+        let mut pic_meta = LayerNodeMeta::new_raster("pic-top", "Photo");
+        pic_meta.is_picture = Some(true);
+        doc.add_layer(pic_meta, Some(0), true, false);
+        doc.layer_mut("pic-top")
+            .unwrap()
+            .grid
+            .write_rgba8_rect(&[255, 0, 0, 255], RectI32::new(0, 0, 1, 1), 128, None)
+            .unwrap();
+
+        let (dst_id, _) = doc.merge_down("pic-top", None).unwrap();
+        assert_eq!(dst_id, "layer-1-d");
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, Some(true));
+
+        // Undo restores pre-merge picture flags; redo re-applies.
+        doc.undo();
+        assert_eq!(doc.layer("pic-top").unwrap().meta.is_picture, Some(true));
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, None);
+        doc.redo();
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, Some(true));
+
+        // Merging a drawn layer down onto a picture layer keeps the flag on destination.
+        let drawn_above = LayerNodeMeta::new_raster("drawn-above", "Ink");
+        doc.add_layer(drawn_above, Some(0), true, false);
+        let (dst2, _) = doc.merge_down("drawn-above", None).unwrap();
+        assert_eq!(dst2, "layer-1-d");
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, Some(true));
+    }
+
+    #[test]
+    fn picture_flag_propagates_through_merge_folder_and_undo() {
+        let mut doc = make_test_doc();
+        let mut outer = LayerNodeMeta::new_raster("folder-outer", "Outer");
+        outer.layer_type = LayerType::Folder;
+        outer.blend_mode = BlendMode::PassThrough;
+        let mut inner = LayerNodeMeta::new_raster("folder-inner", "Inner");
+        inner.layer_type = LayerType::Folder;
+        inner.blend_mode = BlendMode::PassThrough;
+        inner.parent_id = Some("folder-outer".to_string());
+        let mut nested_pic = LayerNodeMeta::new_raster("nested-pic", "Ref");
+        nested_pic.parent_id = Some("folder-inner".to_string());
+        nested_pic.is_picture = Some(true);
+        doc.add_layer(outer, Some(0), false, false);
+        doc.add_layer(inner, Some(1), false, false);
+        doc.add_layer(nested_pic, Some(2), false, false);
+
+        let merged = doc.merge_folder("folder-outer", "merged-pic", None).unwrap();
+        assert_eq!(merged.is_picture, Some(true));
+        assert_eq!(doc.layer("merged-pic").unwrap().meta.is_picture, Some(true));
+
+        doc.undo();
+        assert!(doc.layer("merged-pic").is_none());
+        assert_eq!(doc.layer("nested-pic").unwrap().meta.is_picture, Some(true));
+        doc.redo();
+        assert_eq!(doc.layer("merged-pic").unwrap().meta.is_picture, Some(true));
+
+        // Folder without pictures merges to a non-picture layer.
+        let mut clean_folder = LayerNodeMeta::new_raster("folder-clean", "Clean");
+        clean_folder.layer_type = LayerType::Folder;
+        clean_folder.blend_mode = BlendMode::PassThrough;
+        let mut drawn_child = LayerNodeMeta::new_raster("drawn-child", "Lines");
+        drawn_child.parent_id = Some("folder-clean".to_string());
+        doc.add_layer(clean_folder, Some(0), false, false);
+        doc.add_layer(drawn_child, Some(1), false, false);
+        let merged_clean = doc.merge_folder("folder-clean", "merged-clean", None).unwrap();
+        assert_eq!(merged_clean.is_picture, None);
+    }
+
+    #[test]
+    fn picture_flag_follows_a_piece_cut_or_pasted_from_a_picture() {
+        use crate::selection::{copy_selection, move_selection_to_new_layer, paste_selection};
+        let mut doc = make_test_doc();
+        for (id, picture) in [("drawn", None), ("photo", Some(true))] {
+            let mut meta = LayerNodeMeta::new_raster(id, id);
+            meta.is_picture = picture;
+            doc.add_layer(meta, Some(0), true, false);
+            let grid = &mut doc.layer_mut(id).unwrap().grid;
+            grid.write_rgba8_rect(&[200, 100, 50, 255], RectI32::new(0, 0, 1, 1), 128, None).unwrap();
+
+            let clip = copy_selection(&doc, id, None).unwrap().unwrap();
+            let pasted = format!("{id}-pasted");
+            paste_selection(&mut doc, &clip, pasted.clone(), None).unwrap();
+            assert_eq!(doc.layer(&pasted).unwrap().meta.is_picture, picture);
+
+            let moved = format!("{id}-moved");
+            move_selection_to_new_layer(&mut doc, id, moved.clone(), None).unwrap();
+            assert_eq!(doc.layer(&moved).unwrap().meta.is_picture, picture);
+        }
+    }
+
+    #[test]
+    fn picture_flag_survives_sync_layers_metadata() {
+        let mut doc = make_test_doc();
+        let mut pic_meta = LayerNodeMeta::new_raster("pic-1", "Photo");
+        pic_meta.is_picture = Some(true);
+        doc.add_layer(pic_meta, Some(0), true, false);
+
+        // Incoming React metadata that omits `is_picture` must not strip it from an existing picture layer.
+        let incoming: Vec<LayerNodeMeta> = doc
+            .layers
+            .iter()
+            .map(|l| {
+                let mut m = l.meta.clone();
+                m.is_picture = None;
+                m
+            })
+            .collect();
+        doc.sync_layers_metadata(incoming, Some("pic-1".to_string()));
+        assert_eq!(doc.layer("pic-1").unwrap().meta.is_picture, Some(true));
+        assert_eq!(doc.layer("layer-1-d").unwrap().meta.is_picture, None);
+    }
+
+    #[test]
+    fn picture_flag_persists_in_ink_and_old_documents_open() {
+        let mut doc = make_test_doc();
+        let mut pic_meta = LayerNodeMeta::new_raster("pic-1", "Photo");
+        pic_meta.is_picture = Some(true);
+        doc.add_layer(pic_meta, Some(0), true, false);
+
+        let saved = crate::io::ink_format::serialize_ink_document(&doc, 1, None).unwrap();
+        let reopened =
+            crate::io::ink_format::parse_ink_document(&saved.bytes, "doc-reopened", "Doc", 50)
+                .unwrap();
+        assert_eq!(reopened.layer("pic-1").unwrap().meta.is_picture, Some(true));
+        assert_eq!(reopened.layer("layer-1-d").unwrap().meta.is_picture, None);
+
+        // Old layer metadata JSON without `isPicture` deserializes cleanly with `None`,
+        // and non-picture layers omit `"isPicture"` when serialized.
+        let drawn_json = serde_json::to_string(&reopened.layer("layer-1-d").unwrap().meta).unwrap();
+        assert!(!drawn_json.contains("isPicture"));
+        let old_layer: LayerNodeMeta = serde_json::from_str(&drawn_json).unwrap();
+        assert_eq!(old_layer.is_picture, None);
     }
 }

@@ -16,6 +16,8 @@ import { computeBatchColorLabel } from '../../utils/layerOrganization';
 import {
   addNativeLayer,
   addNativeLayerMask,
+  addNativeLayerMaskFromLayer,
+  addNativeLayerMaskFromSelection,
   removeNativeLayerMask,
   requestNativeThumbnails,
   syncNativeLayers,
@@ -30,6 +32,7 @@ import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
 import { t, tc } from '../../i18n';
 import { ADJUSTMENT_NAME_TEMPLATES, defaultAdjustmentData } from '../../utils/adjustmentLayer';
 import { nextNumberedName } from '../../utils/layerNames';
+import { uiStoreActions } from '../../stores';
 
 export function useLayerPropertiesAndMasks(
   ctx: LayerManagerContext,
@@ -364,6 +367,57 @@ export function useLayerPropertiesAndMasks(
     [activeSessionIdRef, layersRef, setLayers]
   );
 
+  const addLayerMaskFromLayer = useCallback(
+    (targetLayerId: string, sourceLayerId: string) => {
+      const prev = layersRef.current;
+      const target = prev.find((l) => l.id === targetLayerId);
+      const source = prev.find((l) => l.id === sourceLayerId);
+      if (!target || !source || target.hasMask || target.maskCanvas) return;
+
+      const docId = activeSessionIdRef.current;
+      if (!docId) return;
+      void addNativeLayerMaskFromLayer(docId, targetLayerId, sourceLayerId, true).then((snap) => {
+        if (!snap) return;
+        const next = layersRef.current.map((l) =>
+          l.id === targetLayerId
+            ? { ...l, hasMask: true, maskEnabled: true, maskLinked: true, maskVersion: (l.maskVersion ?? 0) + 1 }
+            : l
+        );
+        layersRef.current = next;
+        setLayers(next);
+        void requestNativeThumbnails(docId, [targetLayerId]);
+      }).catch(() => {
+        uiStoreActions.showToast(t('There is no paint to make a mask from. Nothing was changed.'));
+      });
+    },
+    [activeSessionIdRef, layersRef, setLayers]
+  );
+
+  const addLayerMaskFromSelection = useCallback(
+    (targetLayerId: string) => {
+      const prev = layersRef.current;
+      const target = prev.find((l) => l.id === targetLayerId);
+      if (!target || target.hasMask || target.maskCanvas) return;
+
+      const docId = activeSessionIdRef.current;
+      if (!docId) return;
+      void addNativeLayerMaskFromSelection(docId, targetLayerId, true).then((snap) => {
+        if (!snap) return;
+        const next = layersRef.current.map((l) =>
+          l.id === targetLayerId
+            ? { ...l, hasMask: true, maskEnabled: true, maskLinked: true, maskVersion: (l.maskVersion ?? 0) + 1 }
+            : l
+        );
+        layersRef.current = next;
+        setLayers(next);
+        void requestNativeThumbnails(docId, [targetLayerId]);
+      }).catch(() => {
+        uiStoreActions.showToast(t('There is no paint to make a mask from. Nothing was changed.'));
+      });
+    },
+    [activeSessionIdRef, layersRef, setLayers]
+  );
+
   // Remove or apply layer mask directly in Rust
   const removeLayerMask = useCallback(
     (layerId: string, apply: boolean = false) => {
@@ -457,7 +511,7 @@ export function useLayerPropertiesAndMasks(
 
   const addAdjustmentLayer = useCallback(
     (
-      type: 'curves' | 'gradient-map' | 'levels' | 'color-balance',
+      type: AdjustmentLayerData['type'],
       customData?: AdjustmentLayerData
     ): LayerItem => {
       const prev = layersRef.current;
@@ -558,6 +612,8 @@ export function useLayerPropertiesAndMasks(
     toggleAlphaLock,
     setLayerColorLabel,
     addLayerMask,
+    addLayerMaskFromLayer,
+    addLayerMaskFromSelection,
     removeLayerMask,
     toggleLayerMask,
     toggleMaskLinked,

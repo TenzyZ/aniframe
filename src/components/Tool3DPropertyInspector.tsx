@@ -240,7 +240,7 @@ export const Tool3DPropertyInspector: React.FC = () => {
                   onClick={() => scene3DBridge.createPrimitive?.(item.type)}
                   title={td(item.description)}
                   data-testid={`inspector-3d-primitive-${item.type}`}
-                  className={`flex flex-col items-center justify-center gap-0.5 py-1 px-0.5 rounded-ui-xs border text-[8.5px] leading-tight transition-colors cursor-pointer ${
+                  className={`flex flex-col items-center justify-center gap-0.5 py-1 px-0.5 rounded-ui-xs border text-[10px] leading-tight transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-medium'
                       : 'bg-ui-input hover:bg-ui-control-hover border-ui-subtle text-ui-secondary hover:text-ui-primary'

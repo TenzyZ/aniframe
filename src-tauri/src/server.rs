@@ -3066,9 +3066,9 @@ pub fn get_local_ip() -> String {
     "127.0.0.1".to_string()
 }
 
-const WEBSITE_URL: &str = "https://github.com/TenzyZ/aniframe-app";
-const WEBSITE_DOWNLOAD_URL: &str = "https://github.com/TenzyZ/aniframe-app";
-const GITHUB_RELEASES_LATEST_URL: &str = "https://github.com/TenzyZ/aniframe-app/releases/latest";
+const WEBSITE_URL: &str = "https://github.com/TenzyZ/aniframe";
+const WEBSITE_DOWNLOAD_URL: &str = "https://github.com/TenzyZ/aniframe";
+const GITHUB_RELEASES_LATEST_URL: &str = "https://github.com/TenzyZ/aniframe/releases/latest";
 
 fn html_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -3729,8 +3729,8 @@ fn render_app_redirect_html(deep_link: &str, room_name: &str, host_display: &str
 
     var body = document.body;
     var defaultRoom = body.getAttribute('data-default-room') || 'Studio';
-    var websiteDownloadUrl = body.getAttribute('data-website-download-url') || 'https://github.com/TenzyZ/aniframe-app';
-    var releasesFallbackUrl = body.getAttribute('data-releases-url') || 'https://github.com/TenzyZ/aniframe-app/releases/latest';
+    var websiteDownloadUrl = body.getAttribute('data-website-download-url') || 'https://github.com/TenzyZ/aniframe';
+    var releasesFallbackUrl = body.getAttribute('data-releases-url') || 'https://github.com/TenzyZ/aniframe/releases/latest';
     var openAppBtn = byId('open-app-btn');
     var downloadBtn = byId('download-btn');
     var websiteBtn = byId('website-btn');
@@ -3863,7 +3863,7 @@ fn render_app_redirect_html(deep_link: &str, room_name: &str, host_display: &str
 
     function pickBestAsset(assets, os) {{
       if (!Array.isArray(assets)) return null;
-      var prefix = 'https://github.com/TenzyZ/aniframe-app/releases/';
+      var prefix = 'https://github.com/TenzyZ/aniframe/releases/';
       var best = null;
       var bestScore = 999;
       for (var i = 0; i < assets.length; i++) {{
@@ -3896,7 +3896,7 @@ fn render_app_redirect_html(deep_link: &str, room_name: &str, host_display: &str
       if (typeof fetch !== 'function') return;
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       var tId = ctrl ? setTimeout(function () {{ ctrl.abort(); }}, 6000) : null;
-      fetch('https://api.github.com/repos/TenzyZ/aniframe-app/releases/latest', {{
+      fetch('https://api.github.com/repos/TenzyZ/aniframe/releases/latest', {{
         headers: {{ 'Accept': 'application/vnd.github+json' }},
         signal: ctrl ? ctrl.signal : undefined
       }})
@@ -8684,8 +8684,8 @@ mod tests {
             resp.contains("href=\"aniframe://join?host=calm-brush.trycloudflare.com&amp;port=443&amp;room=My%20Studio&amp;token=tok_abc&amp;protocol=https\""),
             "expected encoded aniframe:// deep link in HTML"
         );
-        assert!(resp.contains("https://github.com/TenzyZ/aniframe-app"));
-        assert!(resp.contains("https://github.com/TenzyZ/aniframe-app/releases/latest"));
+        assert!(resp.contains("https://github.com/TenzyZ/aniframe"));
+        assert!(resp.contains("https://github.com/TenzyZ/aniframe/releases/latest"));
         assert!(!resp.contains("<div id=\"root\">"), "must not serve browser SPA bundle");
 
         // 2. Visit WITHOUT token -> NEVER leaks state.room_token!

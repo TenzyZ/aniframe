@@ -245,6 +245,7 @@ export const JA_COMMON: TranslationDictionary = {
   'theme::Dark': 'ダーク',
   '3d::Light': '光源',
   'fill::Close Gap': '隙間閉じ',
+  'fill::Gap': '隙間',
   'pressure::Soft': '柔らかめ',
   'pressure::Hard': '硬め',
   'pressure::Linear': 'リニア',

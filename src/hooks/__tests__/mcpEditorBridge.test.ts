@@ -71,7 +71,14 @@ vi.mock('../../utils/appCloseFlow', () => ({ isFinalizingAppClose: () => false }
 
 import { documentStoreActions, useDocumentStore, useUiStore } from '../../stores';
 import { mcpSession } from '../../services/mcp/mcpSession';
-import { createMcpEditorAdapter, watchArtistInput, type McpEditorBridgeProps } from '../useMcpEditorBridge';
+import { usePlaybackStore } from '../../utils/animationPlayback';
+import {
+  AGENT_RUN_IDLE_MS,
+  createMcpEditorAdapter,
+  watchAgentRunEnd,
+  watchArtistInput,
+  type McpEditorBridgeProps,
+} from '../useMcpEditorBridge';
 
 function layer(id: string): LayerItem {
   return { id, name: id, type: 'raster', visible: true, opacity: 1, blendMode: 'normal', locked: false, collapsed: false, parentId: null } as LayerItem;
@@ -131,6 +138,40 @@ describe('MCP editor adapter', () => {
     useDocumentStore.setState({ activeDocumentId: null, documents: [], animationTimeline: null });
   });
 
+  it('says whether the canvas has a file on disk', () => {
+    const { adapter } = setup();
+    expect(adapter.getSnapshot()?.hasSavedFile).toBe(false);
+    useDocumentStore.setState({
+      documents: [{ id: 'doc-1', name: 'Doc', animation: tl, savedFileInfo: { name: 'Doc.ink', extension: '.ink' } } as never],
+    });
+    expect(adapter.getSnapshot()?.hasSavedFile).toBe(true);
+  });
+
+  it('counts an agent run as finished once no call has started for a while', () => {
+    vi.useFakeTimers();
+    let call = (_event: { phase: 'start' | 'end'; requestId: string; docId?: string }) => {};
+    const off = vi.fn();
+    const subscribe = vi.spyOn(mcpSession, 'subscribeCall').mockImplementation((listener) => {
+      call = listener as typeof call;
+      return off;
+    });
+    const finished = vi.fn();
+    const stop = watchAgentRunEnd(finished);
+    call({ phase: 'start', requestId: '1' });
+    call({ phase: 'end', requestId: '1' });
+    vi.advanceTimersByTime(AGENT_RUN_IDLE_MS - 1);
+    call({ phase: 'start', requestId: '2' });
+    vi.advanceTimersByTime(AGENT_RUN_IDLE_MS);
+    expect(finished).not.toHaveBeenCalled();
+    call({ phase: 'end', requestId: '2' });
+    vi.advanceTimersByTime(AGENT_RUN_IDLE_MS);
+    expect(finished).toHaveBeenCalledTimes(1);
+    stop();
+    expect(off).toHaveBeenCalled();
+    subscribe.mockRestore();
+    vi.useRealTimers();
+  });
+
   it('snapshots only the active document whose layers are loaded', () => {
     const { adapter, ref } = setup();
     expect(adapter.getSnapshot()).toMatchObject({ docId: 'doc-1', width: 640, height: 480, timeline: tl });
@@ -169,6 +210,16 @@ describe('MCP editor adapter', () => {
     useDocumentStore.setState({ documents: [{ id: 'doc-1', name: 'Doc', animation: tl } as never] });
     bridge.isNativeStrokeActive.mockResolvedValueOnce(true);
     expect(await adapter.getBusyReason()).toMatch(/drawing/);
+  });
+
+  it('refuses edits from the moment an agent asks for playback, but lets the stop through', async () => {
+    const { adapter } = setup();
+    usePlaybackStore.setState({ play: { docId: useDocumentStore.getState().activeDocumentId!, from: 0, to: 3, speed: 1, loop: true, back: 0 } });
+    const stopping = adapter.getBusyReason as (creating?: boolean, stoppingPlayback?: boolean) => Promise<string | null>;
+    expect(await stopping()).toMatch(/playing/);
+    expect(await stopping(false, true)).toBeNull();
+    usePlaybackStore.setState({ play: null });
+    expect(await stopping()).toBeNull();
   });
 
   it('traces an agent transform from the actual selection center rather than the viewport center', async () => {
@@ -334,7 +385,7 @@ describe('MCP editor adapter', () => {
     await adapter.duplicateCel('doc-1', 4, 'track-2');
     expect(handleAnimationCelAction).toHaveBeenCalledWith('duplicate-after', 4, true, 'track-2');
     await adapter.deleteCel('doc-1', 4, 'track-2');
-    expect(removeAnimationCel).toHaveBeenCalledWith(4, 'track-2');
+    expect(removeAnimationCel).toHaveBeenCalledWith(4, 'track-2', true);
     expect(await adapter.selectFrame('doc-1', 4)).toEqual({ activeLayerId: 'mouth' });
   });
 

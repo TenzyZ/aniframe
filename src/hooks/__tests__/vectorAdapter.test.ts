@@ -8,6 +8,9 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock('../../utils/nativeEngineBridge', () => native);
 
+const setAnimationTimeline = vi.hoisted(() => vi.fn());
+vi.mock('../../stores', () => ({ documentStoreActions: { setAnimationTimeline }, useDocumentStore: { getState: () => ({ colorMode: 'color' }) } }));
+
 import { createVectorAdapter } from '../mcp/vectorAdapter';
 
 const ink = { id: 'ink', name: 'Ink', type: 'raster', parentId: null } as LayerItem;
@@ -36,6 +39,22 @@ describe('vector adapter', () => {
     expect(layersRef.current.map((l) => l.id)).toEqual(['hair', res.layerId, 'ink']);
     expect(layersRef.current[1].vectorStrokes).toEqual([{ id: 'a' }]);
     expect(setActiveLayerId).not.toHaveBeenCalled();
+  });
+
+  it('sends timing and opacity with the strokes, and keeps the playhead where the artist has it', async () => {
+    native.commitNativeVectorEdit.mockResolvedValue({ modified: true, addedIds: ['a'], strokes: [{ id: 'a' }] });
+    const { kit, layersRef } = fakeKit([hair, ink]);
+    const before = { currentFrame: 5, cels: { 0: 'ink' }, isPlaying: false };
+    kit.currentTimeline = () => before as never;
+    const timeline = { currentFrame: 0, cels: { 0: 'ink', 1: 'ink' } } as never;
+    await createVectorAdapter(kit).commit('doc-1', 'hair', { add: [] }, 'Ink', { timeline, opacities: { ink: 0.3 } });
+    const after = { currentFrame: 5, cels: { 0: 'ink', 1: 'ink' }, isPlaying: false };
+    expect(native.commitNativeVectorEdit.mock.calls[0][3]).toEqual({
+      label: 'Ink',
+      step: { timeline: { before, after }, opacities: [{ layerId: 'ink', opacity: 0.3 }] },
+    });
+    expect(layersRef.current.find((l) => l.id === 'ink')!.opacity).toBe(0.3);
+    expect(setAnimationTimeline).toHaveBeenCalledWith(after, true);
   });
 
   it('reports a change the document would not take', async () => {

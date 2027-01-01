@@ -32,6 +32,7 @@ import {
   insertCelAtPlayhead,
   trackView,
   updateAnimationTrack,
+  followInk,
 } from '../animationEngine';
 import { sanitizeAnimationTimeline } from '../collabSyncUtils';
 import type { AnimationTimeline, LayerItem } from '../../types/editor';
@@ -324,5 +325,46 @@ describe('animation tracks: painting with a hidden track', () => {
   it('leaves layers outside the timeline drawable', () => {
     const tracks = [{ ...faceAndMouth().tracks![0], hidden: true }];
     expect(blocked({ tracks, activeTrackId: 'mouth' }, 'background')).toBe(false);
+  });
+});
+
+describe('ink that follows its sketch', () => {
+  const [inkA, inkB] = ['layer-cel-ink-a-x1', 'layer-cel-ink-b-x2'];
+  const inked = (cels: Record<number, string>, ink: Record<number, string>) =>
+    base({ cels, tracks: [{ id: 'track-2', name: 'Ink', cels: ink }] });
+  const inkOf = (timeline: AnimationTimeline) => timeline.tracks![0].cels;
+  const before = inked({ 0: 'a', 1: 'a', 2: 'a', 3: 'a', 4: 'b', 5: 'b' }, { 0: inkA, 1: inkA, 2: inkA, 3: inkA, 4: inkB, 5: inkB });
+
+  it('leaves a new drawing put into the hold of a sketch without ink', () => {
+    const after = followInk(before, { ...before, cels: { 0: 'a', 1: 'a', 2: 'new', 3: 'new', 4: 'b', 5: 'b' } });
+    expect(inkOf(after)).toEqual({ 0: inkA, 1: inkA, 4: inkB, 5: inkB });
+  });
+
+  it('moves several inks at once, onto frames another one leaves', () => {
+    const after = followInk(before, { ...before, cels: { 0: 'a', 1: 'a', 2: 'b', 3: 'b', 5: 'a' } });
+    expect(inkOf(after)).toEqual({ 0: inkA, 1: inkA, 2: inkB, 3: inkB, 5: inkA });
+    expect(after.tracks).toHaveLength(1);
+  });
+
+  it('leaves ink the artist placed otherwise, and the ink of a sketch taken off the timeline', () => {
+    const own = inked({ 0: 'a', 1: 'a' }, { 0: inkA });
+    const longer = { ...own, cels: { 0: 'a', 1: 'a', 2: 'a' } };
+    expect(followInk(own, longer)).toBe(longer);
+    const cleaned = { ...before, cels: { 4: 'b', 5: 'b' } };
+    expect(followInk(before, cleaned)).toBe(cleaned);
+  });
+
+  it('never pushes another drawing aside: the ink takes a new track where its own is taken', () => {
+    const busy = inked({ 0: 'a', 1: 'a' }, { 0: inkA, 1: inkA, 2: 'other' });
+    const after = followInk(busy, { ...busy, cels: { 0: 'a', 1: 'a', 2: 'a' } });
+    expect(after.tracks!.flatMap((track) => Object.entries(track.cels)).sort()).toEqual(
+      [['0', inkA], ['1', inkA], ['2', inkA], ['2', 'other']].sort()
+    );
+  });
+
+  it('gives back the same object when there is nothing to do', () => {
+    const next = { ...before, currentFrame: 3 };
+    expect(followInk(before, next)).toBe(next);
+    expect(followInk(null, before)).toBe(before);
   });
 });

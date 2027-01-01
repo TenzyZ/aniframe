@@ -71,6 +71,10 @@ pub struct ParsedLayerMeta {
     pub layer_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer_sub_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adjustment_data: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub styles: Option<serde_json::Value>,
     pub tiles: Vec<ParsedTileRef>,
     pub mask: Option<ParsedMaskRef>,
 }
@@ -124,6 +128,8 @@ pub struct AssembledLayer {
     pub layer_color_enabled: Option<bool>,
     pub layer_color: Option<String>,
     pub layer_sub_color: Option<String>,
+    pub adjustment_data: Option<serde_json::Value>,
+    pub styles: Option<serde_json::Value>,
     pub tiles: Vec<RawTile>,
     pub mask: Option<RawMask>,
 }
@@ -449,6 +455,8 @@ pub fn pack_parsed_document(
             layer_color_enabled: cl.layer.layer_color_enabled,
             layer_color: cl.layer.layer_color,
             layer_sub_color: cl.layer.layer_sub_color,
+            adjustment_data: cl.layer.adjustment_data,
+            styles: cl.layer.styles,
             tiles: tile_refs,
             mask: mask_ref,
         });

@@ -93,7 +93,7 @@ const trackDelete: McpTool = {
     const track = requireTrack(timeline, id);
     if (id === MAIN_TRACK_ID) throw new ToolError('The main track cannot be deleted. Delete its drawings with cel_delete. Nothing was changed.');
     const valid = new Set(snapshot.layers.map((l) => l.id));
-    const drawings = [...new Set(Object.values(track.cels))].filter((layerId) => valid.has(layerId));
+    const drawings = [...new Set([...Object.values(track.cels), ...track.unassignedCels])].filter((layerId) => valid.has(layerId));
     const locked = drawings.map((layerId) => findLayer(snapshot, layerId)).find((l) => isLockedWithAncestors(snapshot, l));
     if (locked) throw new ToolError(`Cel "${locked.name}" is locked by the artist. Nothing was changed.`);
     await tool.adapter.setTimeline(tool.ctx.docId, deleteAnimationTrack(timeline, id)!.timeline, `Agent: delete track ${trackName(track)}`);
@@ -104,6 +104,3 @@ const trackDelete: McpTool = {
 };
 
 export const trackTools: McpTool[] = [trackCreate, trackUpdate, trackDelete];
-
-export const tracksGuide =
-  'TRACKS: an animation can have several tracks that keep their own timing, such as a face and a mouth; canvas_state lists them with their cels. track_create adds one above the others. Give its ID as track to the cel tools and to reference_place; without it they work on the main track, never on whichever one the artist has open. Retiming one track never moves another. cel_move with toTrack moves a drawing across.';

@@ -780,7 +780,7 @@ export const NewCanvasModal: React.FC<NewCanvasModalProps> = ({
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-medium truncate">{td(preset.name)}</span>
                         {preset.defaultMode === 'monochrome' && (
-                          <span className="text-[9px] font-ui-mono px-1 py-0.25 rounded-ui-xs bg-ui-input border border-ui-subtle text-ui-muted shrink-0">
+                          <span className="text-[10px] font-ui-mono px-1 py-0.25 rounded-ui-xs bg-ui-input border border-ui-subtle text-ui-muted shrink-0">
                             {t('MONO')}
                           </span>
                         )}
@@ -835,7 +835,7 @@ export const NewCanvasModal: React.FC<NewCanvasModalProps> = ({
                     <div className="absolute inset-1.5 border border-dashed border-ui-muted/50 pointer-events-none" />
                   )}
                   <span
-                    className={`text-[9px] font-ui-mono tabular-nums px-1.5 py-0.5 rounded-ui-xs font-medium z-10 ${
+                    className={`text-[10px] font-ui-mono tabular-nums px-1.5 py-0.5 rounded-ui-xs font-medium z-10 ${
                       !isTransparent && isDarkHex(backgroundColor)
                         ? 'bg-white/20 text-white'
                         : 'bg-black/65 text-white'

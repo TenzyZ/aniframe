@@ -11,6 +11,7 @@ import {
   getCelSpanAtFrame,
   getShownCelIds,
   getTimelineCelIds,
+  isUnassignedCel,
   listAnimationTracks,
   MAIN_TRACK_ID,
   trackView,
@@ -42,6 +43,8 @@ export interface McpEditorSnapshot {
   layers: LayerItem[];
   activeLayerId: string;
   timeline: AnimationTimeline | null;
+  /** Whether the canvas is tied to a file on disk that the artist saved or opened. */
+  hasSavedFile?: boolean;
 }
 
 export interface McpShapeRequest {
@@ -79,7 +82,17 @@ export type McpRegion = {
 } & (
   | { shape: 'rectangle'; x: number; y: number; width: number; height: number }
   | { shape: 'polygon'; points: Array<[number, number]> }
-  | { shape: 'magic_wand'; x: number; y: number; tolerance: number; contiguous: boolean; allLayers: boolean }
+  | {
+      shape: 'magic_wand';
+      x: number;
+      y: number;
+      tolerance: number;
+      contiguous: boolean;
+      allLayers: boolean;
+      closeGap?: number;
+      boundaryLayerId?: string | null;
+      reference?: boolean;
+    }
   | { shape: 'layer_pixels' }
 );
 
@@ -128,6 +141,7 @@ export interface McpLayerPatch {
   blendMode?: BlendMode;
   alphaLocked?: boolean;
   clipped?: boolean;
+  isReference?: boolean;
 }
 
 export interface McpTextRequest {
@@ -162,8 +176,10 @@ export interface McpFillRequest {
   closeGap: number;
   expand: number;
   referAllLayers: boolean;
-  /** Find the area on this layer alone. */
+  /** Find the area on this layer or folder alone. */
   boundaryLayerId: string | null;
+  /** Use visible Reference layers or folders as edges. */
+  reference?: boolean;
 }
 
 export interface McpTransformRequest {
@@ -203,7 +219,7 @@ export interface McpEditorAdapter {
   /** Where a history entry sits now, or null once it has been dropped. */
   getHistoryPosition(docId: string, entryId: string): Promise<number | null>;
   /** Why the editor cannot take agent edits right now, or null. */
-  getBusyReason(creating?: boolean): Promise<string | null>;
+  getBusyReason(creating?: boolean, stoppingPlayback?: boolean): Promise<string | null>;
   isLayerEffectivelyVisible(layerId: string): boolean;
   /**
    * Renders the document as it looks at the current frame: only that frame's cel among the
@@ -268,7 +284,7 @@ export interface McpEditorAdapter {
   selectFrame(docId: string, frame: number): Promise<{ activeLayerId: string }>;
   createCel(docId: string, frame: number, track: string): Promise<McpCelResult>;
   duplicateCel(docId: string, frame: number, track: string): Promise<McpCelResult>;
-  deleteCel(docId: string, frame: number, track: string): Promise<void>;
+  deleteCel(docId: string, frame: number, track: string, keepDrawing?: boolean): Promise<void>;
   /** Steps the undo history back, unless its tip is no longer the one `guard` names. */
   undoTo(docId: string, historyIndex: number, guard: { docId: string; entryId: string; index: number }): Promise<void>;
   /** Grows with everything the artist does, so their changes are not taken for the agent's. */
@@ -295,6 +311,8 @@ export interface DispatchOptions {
   noFileConsent?: boolean;
   /** The artist lets agents see and use the pictures in the References panel. */
   references?: boolean;
+  /** The artist lets agents put pictures into the drawing. Off unless they turn it on. */
+  pictures?: boolean;
   /** Whether the artist has turned access off since the call began. */
   isRevoked?: () => boolean;
 }
@@ -353,10 +371,14 @@ export function isHiddenCel(snapshot: McpEditorSnapshot, layerId: string): boole
 
 /** Why a cel that is not on screen cannot be used, and what shows it. */
 export function hiddenCelMessage(snapshot: McpEditorSnapshot, layer: LayerItem): string {
-  const track = listAnimationTracks(snapshot.timeline!).find((t) => Object.values(t.cels).includes(layer.id));
+  const tl = snapshot.timeline!;
+  if (isUnassignedCel(tl, layer.id)) {
+    return `Layer "${layer.name}" is an unassigned animation drawing and is not on any frame. Assign it to a frame with cel_assign first.`;
+  }
+  const track = listAnimationTracks(tl).find((t) => Object.values(t.cels).includes(layer.id));
   return track?.hidden
     ? `Layer "${layer.name}" is on a hidden animation track. Show it with track_update first.`
-    : `Layer "${layer.name}" is a cel that is not shown at frame ${snapshot.timeline?.currentFrame}. Use frame_select first; the drawing tools take any cel by its ID.`;
+    : `Layer "${layer.name}" is a cel that is not shown at frame ${tl.currentFrame}. Use frame_select first; the drawing tools take any cel by its ID.`;
 }
 
 export function requirePaintableLayer(
@@ -371,11 +393,12 @@ export function requirePaintableLayer(
   return requireEditableLayer(adapter, snapshot, layerId);
 }
 
-/** A shown, unlocked layer of any type whose look the agent may change. Never Background or a cel out of view. */
+/** A shown (unless `allowHidden`), unlocked layer of any type whose look the agent may change. Never Background or a cel out of view. */
 export function requireEditableLayer(
   adapter: McpEditorAdapter,
   snapshot: McpEditorSnapshot,
-  layerId: string
+  layerId: string,
+  options?: { allowHidden?: boolean }
 ): LayerItem {
   const layer = findLayer(snapshot, layerId);
   if (isBackgroundLayer(layer)) {
@@ -385,7 +408,7 @@ export function requireEditableLayer(
     throw new ToolError(`Layer "${layer.name}" is locked by the artist.`);
   }
   if (isHiddenCel(snapshot, layerId)) throw new ToolError(hiddenCelMessage(snapshot, layer));
-  if (!adapter.isLayerEffectivelyVisible(layerId)) {
+  if (!options?.allowHidden && !adapter.isLayerEffectivelyVisible(layerId)) {
     throw new ToolError(`Layer "${layer.name}" is hidden.`);
   }
   return layer;
@@ -449,11 +472,18 @@ export function computeMcpRevision(snapshot: McpEditorSnapshot, historyKey: stri
   const exposures = (cels: Record<number, string>) =>
     Object.keys(cels).map(Number).sort((a, b) => a - b).map((f) => `${f}=${cels[f]}`).join(',');
   let timeline = tl ? `${tl.fps}|${tl.totalFrames}|${exposures(tl.cels)}` : 'off';
+  const hasUnassigned = Boolean(
+    tl && (tl.unassignedCels?.length || tl.tracks?.some((track) => track.unassignedCels?.length))
+  );
   // Which track the artist has open is a selection, not a change.
-  if (tl && (tl.tracks || tl.mainTrackName)) {
+  if (tl && (tl.tracks || tl.mainTrackName || hasUnassigned)) {
     timeline += fnv1a(JSON.stringify([
       tl.mainTrackName, tl.mainTrackHidden,
-      tl.tracks?.map((track) => [track.id, track.name, track.hidden, exposures(track.cels)]),
+      ...(hasUnassigned ? [tl.unassignedCels ?? []] : []),
+      tl.tracks?.map((track) => [
+        track.id, track.name, track.hidden, exposures(track.cels),
+        ...(track.unassignedCels?.length ? [track.unassignedCels] : []),
+      ]),
     ]));
   }
   return `r${fnv1a(`${snapshot.docId}#${snapshot.width}x${snapshot.height}#${historyKey}#${layers}#${timeline}`)}`;
@@ -481,6 +511,75 @@ export function requireSpanAt(snapshot: McpEditorSnapshot, frame: number, trackI
 export type DocPoint = { x: number; y: number };
 export const pair = (p: DocPoint): [number, number] => [p.x, p.y];
 
+export const AGENT_NO_REFERENCE_LAYER_ERROR =
+  'No Reference layer is visible. Nothing was changed. Mark a visible line layer or folder as Reference with layer_update (isReference: true), pass boundaryLayerId, or use all visible layers.';
+
+export function hasVisibleReferenceLayer(
+  snapshot: McpEditorSnapshot,
+  hiddenLayerIds: readonly string[] = []
+): boolean {
+  const hidden = new Set(hiddenLayerIds);
+  const byId = new Map(snapshot.layers.map((l) => [l.id, l]));
+  for (const layer of snapshot.layers) {
+    if (isFolderLikeLayer(layer) || layer.type === 'adjustment') continue;
+    let cur: LayerItem | undefined = layer;
+    let visible = true;
+    let markedReference = false;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (!cur.visible || hidden.has(cur.id)) {
+        visible = false;
+        break;
+      }
+      if (cur.isReference) markedReference = true;
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    if (visible && markedReference) return true;
+  }
+  return false;
+}
+
+export function resolveBoundaryLayer(snapshot: McpEditorSnapshot, id: string): LayerItem {
+  const boundary = findLayer(snapshot, id);
+  if (boundary.type !== 'raster' && boundary.type !== 'vector' && !isFolderLikeLayer(boundary)) {
+    throw new ToolError(
+      `"${boundary.name}" is not a raster, vector or folder layer, so it cannot be used as edges. Nothing was changed.`
+    );
+  }
+  return boundary;
+}
+
+export function resolveFillBoundarySource(
+  snapshot: McpEditorSnapshot,
+  args: { boundaryLayerId?: string; reference?: boolean; referAllLayers?: boolean },
+  hiddenLayerIds: readonly string[] = []
+): { boundaryLayerId: string | null; reference: boolean; referAllLayers: boolean } {
+  const hasBoundary = args.boundaryLayerId !== undefined;
+  const hasReference = args.reference === true;
+  const hasExplicitReferAll = args.referAllLayers !== undefined;
+  if (hasBoundary && hasReference) {
+    throw new ToolError('Give only one boundary source: boundaryLayerId, reference, or referAllLayers. Nothing was changed.');
+  }
+  if (hasReference && hasExplicitReferAll) {
+    throw new ToolError('Give either reference or referAllLayers, not both. Nothing was changed.');
+  }
+  if (hasBoundary && args.referAllLayers === true) {
+    throw new ToolError('Give either boundaryLayerId or referAllLayers, not both. Nothing was changed.');
+  }
+  if (hasBoundary) {
+    const boundary = resolveBoundaryLayer(snapshot, args.boundaryLayerId!);
+    return { boundaryLayerId: boundary.id, reference: false, referAllLayers: false };
+  }
+  if (hasReference) {
+    if (!hasVisibleReferenceLayer(snapshot, hiddenLayerIds)) {
+      throw new ToolError(AGENT_NO_REFERENCE_LAYER_ERROR);
+    }
+    return { boundaryLayerId: null, reference: true, referAllLayers: false };
+  }
+  return { boundaryLayerId: null, reference: false, referAllLayers: args.referAllLayers ?? true };
+}
+
 export function parseRegion(raw: unknown): McpRegion | null {
   if (raw === undefined) return null;
   const r = raw as {
@@ -488,6 +587,7 @@ export function parseRegion(raw: unknown): McpRegion | null {
     x?: number; y?: number; width?: number; height?: number;
     points?: Array<DocPoint | [number, number]>;
     tolerance?: number; contiguous?: boolean; allLayers?: boolean;
+    closeGap?: number; boundaryLayerId?: string; reference?: boolean;
     expand?: number; feather?: number; invert?: boolean;
   };
   const edge = { expand: r.expand ?? 0, feather: r.feather ?? 0, invert: r.invert ?? false };
@@ -500,12 +600,30 @@ export function parseRegion(raw: unknown): McpRegion | null {
     case 'polygon':
       if (!r.points) throw new ToolError('A polygon region needs points.');
       return { ...edge, shape: 'polygon', points: r.points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : pair(p))) };
-    case 'magic_wand':
+    case 'magic_wand': {
       if (r.x === undefined || r.y === undefined) throw new ToolError('A magic_wand region needs x and y.');
+      const sourceCount =
+        (r.allLayers === true ? 1 : 0) +
+        (r.boundaryLayerId !== undefined ? 1 : 0) +
+        (r.reference === true ? 1 : 0);
+      if (sourceCount > 1) {
+        throw new ToolError(
+          'Give at most one magic_wand source: allLayers, boundaryLayerId, or reference. Nothing was changed.'
+        );
+      }
       return {
-        ...edge, shape: 'magic_wand', x: r.x, y: r.y,
-        tolerance: r.tolerance ?? 32, contiguous: r.contiguous ?? true, allLayers: r.allLayers ?? false,
+        ...edge,
+        shape: 'magic_wand',
+        x: r.x,
+        y: r.y,
+        tolerance: r.tolerance ?? 32,
+        contiguous: r.contiguous ?? true,
+        allLayers: r.allLayers ?? false,
+        closeGap: r.closeGap ?? 0,
+        boundaryLayerId: r.boundaryLayerId ?? null,
+        reference: r.reference ?? false,
       };
+    }
     case 'layer_pixels':
       return { ...edge, shape: 'layer_pixels' };
   }

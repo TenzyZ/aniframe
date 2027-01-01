@@ -59,6 +59,8 @@ import { t } from '../../i18n';
 import { meshWarpNeedsGpuMessage } from '../../utils/nativeGpuApi';
 import { PushHistoryStepFn } from './types';
 import { guardCollabEdit } from '../../utils/collabEditGuard';
+import { isTextEntryElement } from '../../utils/nativeCanvasPointerDown';
+import { drawingsOffScreen, noBoundaryMessage } from './fillBoundary';
 
 export function nativeTransformSnapshotToSession(
   snap: NativeTransformSessionSnapshot,
@@ -215,6 +217,8 @@ export interface UseSelectionToolsParams {
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
   pushHistoryStep: PushHistoryStepFn;
   showToast: (msg: string) => void;
+  /** Screen pixels per document pixel. */
+  zoomRef?: React.MutableRefObject<number>;
   onSyncNativeLayers?: (layers: LayerItem[], activeLayerId?: string) => void;
   onSelectionClipboardUpdated?: (layerId?: string) => void;
   copySelectionToClipboard?: (
@@ -268,7 +272,10 @@ export interface UseSelectionToolsResult {
     e: React.PointerEvent<HTMLElement>,
     pt: { x: number; y: number }
   ) => boolean;
-  handleSelectionPointerMove: (pt: { x: number; y: number }) => boolean;
+  handleSelectionPointerMove: (
+    pt: { x: number; y: number },
+    e?: React.PointerEvent<HTMLElement>
+  ) => boolean;
   handleSelectionPointerUp: (
     pt: { x: number; y: number },
     e?: React.PointerEvent<HTMLElement>
@@ -297,6 +304,67 @@ function getCombineMode(e?: React.PointerEvent<HTMLElement>): NativeSelectionCom
   return 'replace';
 }
 
+/** Two clicks this close on screen are one place: a double click, or a click on the first point. */
+const SAME_PLACE_PX = 8;
+
+/**
+ * The box of a marquee drag. A rectangle stops at the canvas edge. An ellipse does not, or it
+ * would be squashed there: only its mask is cut.
+ */
+function computeMarqueeBounds(
+  { x: sx, y: sy, currentX: px, currentY: py, constrainSquare, shape }: {
+    x: number;
+    y: number;
+    currentX: number;
+    currentY: number;
+    constrainSquare: boolean;
+    shape: 'rect' | 'ellipse';
+  },
+  maxW: number,
+  maxH: number
+): { x: number; y: number; width: number; height: number } {
+  let ex = px;
+  let ey = py;
+  if (constrainSquare) {
+    const dx = px - sx;
+    const dy = py - sy;
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    ex = sx + (dx < 0 ? -side : side);
+    ey = sy + (dy < 0 ? -side : side);
+  }
+  const within = (v: number, max: number) => (shape === 'ellipse' ? v : Math.max(0, Math.min(max, v)));
+  const x0 = within(Math.floor(Math.min(sx, ex)), maxW);
+  const y0 = within(Math.floor(Math.min(sy, ey)), maxH);
+  const x1 = within(Math.ceil(Math.max(sx, ex)), maxW);
+  const y1 = within(Math.ceil(Math.max(sy, ey)), maxH);
+  return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+}
+
+function buildEllipsePolygon(bounds: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): Array<{ x: number; y: number }> {
+  const rx = bounds.width * 0.5;
+  const ry = bounds.height * 0.5;
+  const cx = bounds.x + rx;
+  const cy = bounds.y + ry;
+  const circumference =
+    Math.PI * (3 * (rx + ry) - Math.sqrt(Math.max(0, (3 * rx + ry) * (rx + 3 * ry))));
+  // Keep steps a multiple of 4 so the 4 cardinal extrema match the bounding box exactly.
+  const steps = Math.max(64, Math.min(256, Math.ceil(circumference / 12) * 4));
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < steps; i++) {
+    const angle = (i / steps) * Math.PI * 2;
+    pts.push({
+      x: cx + Math.cos(angle) * rx,
+      y: cy + Math.sin(angle) * ry,
+    });
+  }
+  return pts;
+}
+
 export function useSelectionTools({
   dimensions,
   layers,
@@ -308,6 +376,7 @@ export function useSelectionTools({
   onSyncNativeLayers,
   onSelectionClipboardUpdated,
   showToast,
+  zoomRef,
 }: UseSelectionToolsParams): UseSelectionToolsResult {
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
   const [selection, setSelection] = useState<CanvasSelection | null>(null);
@@ -321,11 +390,28 @@ export function useSelectionTools({
     origX: number;
     origY: number;
   } | null>(null);
-  const selectRectStartRef = useRef<{ x: number; y: number; mode: NativeSelectionCombineMode } | null>(
-    null
-  );
+  const selectRectStartRef = useRef<{
+    x: number;
+    y: number;
+    currentX: number;
+    currentY: number;
+    mode: NativeSelectionCombineMode;
+    shape: 'rect' | 'ellipse';
+    startedWithShift: boolean;
+    shiftReleasedAfterStart: boolean;
+    constrainSquare: boolean;
+    hadCommittedSelection: boolean;
+  } | null>(null);
   const lassoPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const lassoModeRef = useRef<NativeSelectionCombineMode>('replace');
+  const polylineSessionRef = useRef<{
+    points: Array<{ x: number; y: number }>;
+    hoverPoint: { x: number; y: number } | null;
+    mode: NativeSelectionCombineMode;
+    hadCommittedSelection: boolean;
+    lastClickTime: number;
+    lastClickPt: { x: number; y: number } | null;
+  } | null>(null);
 
   const isMountedRef = useRef<boolean>(true);
 
@@ -348,6 +434,7 @@ export function useSelectionTools({
   useEffect(() => {
     selectRectStartRef.current = null;
     lassoPointsRef.current = [];
+    polylineSessionRef.current = null;
     selectionDragRef.current = null;
     if (!activeDocumentId) {
       setSelection(null);
@@ -840,9 +927,177 @@ export function useSelectionTools({
 
   // --- Pointer Interactions for Selection Tools ---
 
+  const restoreOrClearDraftSelection = useCallback(
+    (hadCommittedSelection: boolean, docId?: string | null) => {
+      if (hadCommittedSelection && isNativeCanvasActive()) {
+        void nativeSelectionGetState(docId ?? documentStore.getActiveDocumentId())
+          .then((meta) => {
+            if (isMountedRef.current) setSelection(selectionMetaToCanvasSelection(meta));
+          })
+          .catch(() => {});
+      } else {
+        setSelection(null);
+      }
+    },
+    []
+  );
+
+  const commitPolygonSelection = useCallback(
+    (
+      rawPts: Array<{ x: number; y: number }>,
+      mode: NativeSelectionCombineMode,
+      hadCommittedSelection: boolean
+    ) => {
+      const docId = documentStore.getActiveDocumentId();
+      if (rawPts.length < 3) {
+        if (mode === 'replace') {
+          handleDeselect();
+        } else {
+          restoreOrClearDraftSelection(hadCommittedSelection, docId);
+        }
+        return;
+      }
+      const pts = rawPts.map((p): [number, number] => [p.x, p.y]);
+      if (isNativeCanvasActive()) {
+        void nativeSelectLasso({ docId, points: pts, antiAlias: true, mode })
+          .then((meta) => {
+            if (isMountedRef.current) setSelection(selectionMetaToCanvasSelection(meta));
+          })
+          .catch(() => {});
+      } else {
+        const polyBounds = computePolygonBounds(rawPts);
+        const x0 = Math.max(0, Math.min(dimensions.width, Math.floor(polyBounds.x)));
+        const y0 = Math.max(0, Math.min(dimensions.height, Math.floor(polyBounds.y)));
+        const x1 = Math.max(
+          0,
+          Math.min(dimensions.width, Math.ceil(polyBounds.x + polyBounds.width))
+        );
+        const y1 = Math.max(
+          0,
+          Math.min(dimensions.height, Math.ceil(polyBounds.y + polyBounds.height))
+        );
+        if (x1 - x0 < 2 || y1 - y0 < 2) {
+          if (mode === 'replace') handleDeselect();
+        } else {
+          setSelection({
+            type: 'lasso',
+            bounds: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+            polygon: rawPts,
+          });
+        }
+      }
+    },
+    [dimensions.height, dimensions.width, handleDeselect, restoreOrClearDraftSelection]
+  );
+
+  // Polyline keyboard controls (Enter closes, Backspace removes last vertex, Escape cancels)
+  // and Shift-during-drag constraint updates for Rect / Ellipse marquees.
+  useEffect(() => {
+    const updateMarqueeConstraint = (shiftKey: boolean) => {
+      const s = selectRectStartRef.current;
+      if (!s) return;
+      if (s.startedWithShift && !s.shiftReleasedAfterStart) {
+        if (!shiftKey) {
+          s.shiftReleasedAfterStart = true;
+          s.constrainSquare = false;
+        }
+      } else {
+        s.constrainSquare = shiftKey;
+      }
+      const bounds = computeMarqueeBounds(s, dimensions.width, dimensions.height);
+      setSelection({
+        type: s.shape === 'ellipse' ? 'lasso' : 'rect',
+        draftShape: s.shape,
+        bounds,
+        isDraftPreview: true,
+      });
+    };
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (isTextEntryElement(document.activeElement)) return;
+      if (ev.key === 'Shift' && selectRectStartRef.current) {
+        updateMarqueeConstraint(true);
+        return;
+      }
+
+      const poly = polylineSessionRef.current;
+      if (poly) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          ev.stopImmediatePropagation?.();
+          polylineSessionRef.current = null;
+          commitPolygonSelection(poly.points, poly.mode, poly.hadCommittedSelection);
+          return;
+        }
+        if (ev.key === 'Backspace') {
+          ev.preventDefault();
+          ev.stopImmediatePropagation?.();
+          poly.points.pop();
+          poly.lastClickPt = null; // a new click on the removed point is not a double click
+          if (poly.points.length === 0) {
+            polylineSessionRef.current = null;
+            restoreOrClearDraftSelection(poly.hadCommittedSelection);
+          } else {
+            const previewPts = poly.hoverPoint ? [...poly.points, poly.hoverPoint] : [...poly.points];
+            setSelection({
+              type: 'lasso',
+              draftShape: 'polyline',
+              bounds: computePolygonBounds(previewPts),
+              polygon: [...poly.points],
+              draftHoverPoint: poly.hoverPoint,
+              isDraftPreview: true,
+            });
+          }
+          return;
+        }
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopImmediatePropagation?.();
+          polylineSessionRef.current = null;
+          restoreOrClearDraftSelection(poly.hadCommittedSelection);
+          return;
+        }
+      }
+
+      if (ev.key === 'Escape' && (selectRectStartRef.current || lassoPointsRef.current.length > 0)) {
+        ev.preventDefault();
+        ev.stopImmediatePropagation?.();
+        const hadCommitted = Boolean(selectRectStartRef.current?.hadCommittedSelection);
+        selectRectStartRef.current = null;
+        lassoPointsRef.current = [];
+        restoreOrClearDraftSelection(hadCommitted);
+      }
+    };
+
+    const handleKeyUp = (ev: KeyboardEvent) => {
+      if (ev.key === 'Shift' && selectRectStartRef.current) {
+        updateMarqueeConstraint(false);
+      }
+    };
+
+    const unsubTool = useToolStore.subscribe(() => {
+      const s = useToolStore.getState();
+      if (polylineSessionRef.current && (s.tool !== 'select-lasso' || s.selectionLassoMode !== 'polyline')) {
+        const hadCommitted = polylineSessionRef.current.hadCommittedSelection;
+        polylineSessionRef.current = null;
+        restoreOrClearDraftSelection(hadCommitted);
+      }
+    });
+
+    // Capture: Backspace and Escape are also app shortcuts, and those would clear the layer or
+    // drop the selection as well.
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      unsubTool();
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [commitPolygonSelection, dimensions.height, dimensions.width, restoreOrClearDraftSelection]);
+
   const handleSelectionPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, pt: { x: number; y: number }): boolean => {
-      const { tool, wandSettings } = useToolStore.getState();
+      const { tool, wandSettings, selectionMarqueeShape, selectionLassoMode } = useToolStore.getState();
       if (
         tool !== 'select-rect' &&
         tool !== 'select-lasso' &&
@@ -861,6 +1116,62 @@ export function useSelectionTools({
       e.preventDefault();
       const combineMode = getCombineMode(e);
       const docId = documentStore.getActiveDocumentId();
+
+      // Active polyline session takes priority over floating drag inside existing selection.
+      if (tool === 'select-lasso' && selectionLassoMode === 'polyline') {
+        const now = Date.now();
+        const existing = polylineSessionRef.current;
+        if (!existing) {
+          if (selection?.floating) {
+            handleCommitFloatingSelection();
+          }
+          const hadCommitted = Boolean(selection && !selection.isDraftPreview);
+          polylineSessionRef.current = {
+            points: [pt],
+            hoverPoint: pt,
+            mode: combineMode,
+            hadCommittedSelection: hadCommitted,
+            lastClickTime: now,
+            lastClickPt: pt,
+          };
+          setSelection({
+            type: 'lasso',
+            draftShape: 'polyline',
+            bounds: computePolygonBounds([pt]),
+            polygon: [pt],
+            draftHoverPoint: pt,
+            isDraftPreview: true,
+          });
+          return true;
+        }
+
+        const reach = SAME_PLACE_PX / Math.max(0.01, zoomRef?.current ?? 1);
+        const near = (p: { x: number; y: number } | null) =>
+          p !== null && Math.hypot(pt.x - p.x, pt.y - p.y) <= reach;
+        // Pointer events carry no click count, so a double click is told by time and place.
+        const isDoubleClick = now - existing.lastClickTime < 350 && near(existing.lastClickPt);
+        const isClosingClickOnFirst = existing.points.length >= 3 && near(existing.points[0]);
+
+        if (isDoubleClick || isClosingClickOnFirst) {
+          polylineSessionRef.current = null;
+          commitPolygonSelection(existing.points, existing.mode, existing.hadCommittedSelection);
+          return true;
+        }
+
+        existing.points.push(pt);
+        existing.hoverPoint = pt;
+        existing.lastClickTime = now;
+        existing.lastClickPt = pt;
+        setSelection({
+          type: 'lasso',
+          draftShape: 'polyline',
+          bounds: computePolygonBounds(existing.points),
+          polygon: [...existing.points],
+          draftHoverPoint: pt,
+          isDraftPreview: true,
+        });
+        return true;
+      }
 
       // Drag inside existing selection (with no modifier keys) lifts floating selection on GPU
       if (
@@ -910,7 +1221,9 @@ export function useSelectionTools({
             ? 'all'
             : wandSettings.referMode === 'reference'
               ? 'reference'
-              : 'active';
+              : wandSettings.referMode === 'selected'
+                ? 'selected'
+                : 'active';
         void nativeSelectMagicWand({
           docId,
           x: px,
@@ -918,11 +1231,20 @@ export function useSelectionTools({
           tolerance: wandSettings.tolerance ?? 32,
           contiguous: wandSettings.contiguous ?? true,
           antiAlias: wandSettings.antiAlias ?? true,
+          closeGap: wandSettings.closeGap ?? 0,
+          areaScale: wandSettings.areaScale ?? 0,
           referMode,
+          ...(referMode === 'selected' ? { selectedLayerIds: selectedLayerIds ?? [] } : {}),
+          hiddenCelIds: drawingsOffScreen(),
           mode: combineMode,
         })
           .then((meta) => setSelection(selectionMetaToCanvasSelection(meta)))
-          .catch(() => {});
+          .catch((err) => {
+            const boundaryMsg = noBoundaryMessage(err);
+            if (boundaryMsg) {
+              showToast?.(boundaryMsg);
+            }
+          });
         return true;
       }
 
@@ -933,9 +1255,23 @@ export function useSelectionTools({
       }
 
       if (tool === 'select-rect') {
-        selectRectStartRef.current = { x: pt.x, y: pt.y, mode: combineMode };
+        const shape = selectionMarqueeShape === 'ellipse' ? 'ellipse' : 'rect';
+        const hadCommitted = Boolean(selection && !selection.isDraftPreview);
+        selectRectStartRef.current = {
+          x: pt.x,
+          y: pt.y,
+          currentX: pt.x,
+          currentY: pt.y,
+          mode: combineMode,
+          shape,
+          startedWithShift: Boolean(e.shiftKey),
+          shiftReleasedAfterStart: false,
+          constrainSquare: false,
+          hadCommittedSelection: hadCommitted,
+        };
         setSelection({
-          type: 'rect',
+          type: shape === 'ellipse' ? 'lasso' : 'rect',
+          draftShape: shape,
           bounds: { x: Math.floor(pt.x), y: Math.floor(pt.y), width: 0, height: 0 },
           isDraftPreview: true,
         });
@@ -947,6 +1283,7 @@ export function useSelectionTools({
         lassoPointsRef.current = [pt];
         setSelection({
           type: 'lasso',
+          draftShape: 'lasso',
           bounds: { x: Math.floor(pt.x), y: Math.floor(pt.y), width: 0, height: 0 },
           polygon: [pt],
           isDraftPreview: true,
@@ -960,15 +1297,19 @@ export function useSelectionTools({
       selection,
       activeLayer,
       activeLayerId,
+      selectedLayerIds,
       dimensions.width,
       dimensions.height,
       handleCommitFloatingSelection,
+      commitPolygonSelection,
+      showToast,
+      zoomRef,
     ]
   );
 
   const handleSelectionPointerMove = useCallback(
-    (pt: { x: number; y: number }): boolean => {
-      const { tool } = useToolStore.getState();
+    (pt: { x: number; y: number }, e?: React.PointerEvent<HTMLElement>): boolean => {
+      const { tool, selectionLassoMode } = useToolStore.getState();
 
       if (selectionDragRef.current?.isDragging) {
         const d = selectionDragRef.current;
@@ -989,19 +1330,51 @@ export function useSelectionTools({
         return true;
       }
 
+      if (polylineSessionRef.current) {
+        if (tool !== 'select-lasso' || selectionLassoMode !== 'polyline') {
+          const hadCommitted = polylineSessionRef.current.hadCommittedSelection;
+          polylineSessionRef.current = null;
+          restoreOrClearDraftSelection(hadCommitted);
+          return false;
+        }
+        const poly = polylineSessionRef.current;
+        poly.hoverPoint = pt;
+        setSelection({
+          type: 'lasso',
+          draftShape: 'polyline',
+          bounds: computePolygonBounds([...poly.points, pt]),
+          polygon: [...poly.points],
+          draftHoverPoint: pt,
+          isDraftPreview: true,
+        });
+        return true;
+      }
+
       if (selectRectStartRef.current) {
         if (tool !== 'select-rect') {
           selectRectStartRef.current = null;
           return false;
         }
         const s = selectRectStartRef.current;
-        const x0 = Math.max(0, Math.min(dimensions.width, Math.floor(Math.min(s.x, pt.x))));
-        const y0 = Math.max(0, Math.min(dimensions.height, Math.floor(Math.min(s.y, pt.y))));
-        const x1 = Math.max(0, Math.min(dimensions.width, Math.ceil(Math.max(s.x, pt.x))));
-        const y1 = Math.max(0, Math.min(dimensions.height, Math.ceil(Math.max(s.y, pt.y))));
+        s.currentX = pt.x;
+        s.currentY = pt.y;
+        if (e) {
+          if (s.startedWithShift && !s.shiftReleasedAfterStart) {
+            if (!e.shiftKey) {
+              s.shiftReleasedAfterStart = true;
+              s.constrainSquare = false;
+            } else {
+              s.constrainSquare = false;
+            }
+          } else {
+            s.constrainSquare = Boolean(e.shiftKey);
+          }
+        }
+        const bounds = computeMarqueeBounds(s, dimensions.width, dimensions.height);
         setSelection({
-          type: 'rect',
-          bounds: { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) },
+          type: s.shape === 'ellipse' ? 'lasso' : 'rect',
+          draftShape: s.shape,
+          bounds,
           isDraftPreview: true,
         });
         return true;
@@ -1018,6 +1391,7 @@ export function useSelectionTools({
           pts.push(pt);
           setSelection({
             type: 'lasso',
+            draftShape: 'lasso',
             bounds: computePolygonBounds(pts),
             polygon: [...pts],
             isDraftPreview: true,
@@ -1028,7 +1402,7 @@ export function useSelectionTools({
 
       return false;
     },
-    [dimensions.height, dimensions.width]
+    [dimensions.height, dimensions.width, restoreOrClearDraftSelection]
   );
 
   const handleSelectionPointerUp = useCallback(
@@ -1050,15 +1424,31 @@ export function useSelectionTools({
         return true;
       }
 
+      if (polylineSessionRef.current) {
+        return true;
+      }
+
       if (selectRectStartRef.current) {
         const s = selectRectStartRef.current;
         selectRectStartRef.current = null;
-        const x0 = Math.max(0, Math.min(dimensions.width, Math.floor(Math.min(s.x, pt.x))));
-        const y0 = Math.max(0, Math.min(dimensions.height, Math.floor(Math.min(s.y, pt.y))));
-        const x1 = Math.max(0, Math.min(dimensions.width, Math.ceil(Math.max(s.x, pt.x))));
-        const y1 = Math.max(0, Math.min(dimensions.height, Math.ceil(Math.max(s.y, pt.y))));
-        const w = x1 - x0;
-        const h = y1 - y0;
+        if (e) {
+          if (s.startedWithShift && !s.shiftReleasedAfterStart) {
+            if (!e.shiftKey) {
+              s.shiftReleasedAfterStart = true;
+              s.constrainSquare = false;
+            } else {
+              s.constrainSquare = false;
+            }
+          } else {
+            s.constrainSquare = Boolean(e.shiftKey);
+          }
+        }
+        const bounds = computeMarqueeBounds(
+          { ...s, currentX: pt.x, currentY: pt.y },
+          dimensions.width,
+          dimensions.height
+        );
+        const { x: x0, y: y0, width: w, height: h } = bounds;
         if (w < 2 || h < 2) {
           if (s.mode === 'replace') {
             handleDeselect();
@@ -1069,6 +1459,11 @@ export function useSelectionTools({
               })
               .catch(() => {});
           }
+          return true;
+        }
+        if (s.shape === 'ellipse') {
+          const polyPts = buildEllipsePolygon(bounds);
+          commitPolygonSelection(polyPts, s.mode, s.hadCommittedSelection);
           return true;
         }
         if (isNativeCanvasActive()) {
@@ -1088,55 +1483,15 @@ export function useSelectionTools({
 
       if (lassoPointsRef.current.length > 0) {
         const rawPts = lassoPointsRef.current;
-        const pts = rawPts.map((p): [number, number] => [p.x, p.y]);
         const mode = lassoModeRef.current;
         lassoPointsRef.current = [];
-        if (pts.length < 3) {
-          if (mode === 'replace') {
-            handleDeselect();
-          } else if (isNativeCanvasActive()) {
-            void nativeSelectionGetState(docId)
-              .then((meta) => {
-                if (isMountedRef.current) setSelection(selectionMetaToCanvasSelection(meta));
-              })
-              .catch(() => {});
-          }
-          return true;
-        }
-        if (isNativeCanvasActive()) {
-          void nativeSelectLasso({ docId, points: pts, antiAlias: true, mode })
-            .then((meta) => {
-              if (isMountedRef.current) setSelection(selectionMetaToCanvasSelection(meta));
-            })
-            .catch(() => {});
-        } else {
-          const polyBounds = computePolygonBounds(rawPts);
-          const x0 = Math.max(0, Math.min(dimensions.width, Math.floor(polyBounds.x)));
-          const y0 = Math.max(0, Math.min(dimensions.height, Math.floor(polyBounds.y)));
-          const x1 = Math.max(
-            0,
-            Math.min(dimensions.width, Math.ceil(polyBounds.x + polyBounds.width))
-          );
-          const y1 = Math.max(
-            0,
-            Math.min(dimensions.height, Math.ceil(polyBounds.y + polyBounds.height))
-          );
-          if (x1 - x0 < 2 || y1 - y0 < 2) {
-            if (mode === 'replace') handleDeselect();
-          } else {
-            setSelection({
-              type: 'lasso',
-              bounds: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
-              polygon: rawPts,
-            });
-          }
-        }
+        commitPolygonSelection(rawPts, mode, true);
         return true;
       }
 
       return false;
     },
-    [dimensions.height, dimensions.width, handleDeselect]
+    [dimensions.height, dimensions.width, handleDeselect, commitPolygonSelection]
   );
 
   // Unused layers reference kept in signature for caller compatibility

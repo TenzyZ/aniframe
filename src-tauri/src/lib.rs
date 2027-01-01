@@ -15,6 +15,8 @@ mod linux_input;
 #[allow(dead_code)]
 mod linux_input_mapping;
 mod macos_menu;
+mod library_storage;
+mod local_storage;
 mod mcp_clients;
 mod mcp_link;
 mod mcp_server;
@@ -860,6 +862,21 @@ async fn recovery_close_session(
 }
 
 #[tauri::command]
+async fn recovery_retain_session(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<String, String> {
+    recovery::retain_session(&app, &session_id).await
+}
+
+#[tauri::command]
+async fn recovery_list_closed_sessions(
+    app: tauri::AppHandle,
+) -> Result<Vec<recovery::CrashedSessionInfo>, String> {
+    recovery::list_closed_sessions(&app).await
+}
+
+#[tauri::command]
 async fn recovery_check_crashed_sessions(
     app: tauri::AppHandle,
 ) -> Result<Vec<recovery::CrashedSessionInfo>, String> {
@@ -1296,6 +1313,11 @@ fn native_engine_push_pen_samples(samples: Vec<tablet_input::WebviewPenSample>) 
 #[tauri::command]
 fn native_engine_push_touch_samples(samples: Vec<tablet_input::WebviewTouchSample>) -> bool {
     tablet_input::push_webview_touch_samples(&samples)
+}
+
+#[tauri::command]
+fn native_engine_push_view_samples(samples: Vec<tablet_input::WebviewViewSample>) -> bool {
+    tablet_input::push_webview_view_samples(&samples)
 }
 
 #[tauri::command]
@@ -2464,6 +2486,47 @@ async fn native_engine_add_mask(
 }
 
 #[tauri::command]
+async fn native_engine_add_mask_from_layer(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_id: String,
+    source_layer_id: String,
+    record_history: Option<bool>,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let rec = record_history.unwrap_or(true);
+    let doc_id_emit = doc_id.clone();
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::add_mask_from_layer(&doc_id, &layer_id, &source_layer_id, rec)
+    })
+    .await
+    .map_err(|e| format!("Add mask from layer worker failed: {e}"))??;
+    if rec {
+        emit_doc_history(&app, &doc_id_emit, &snap.history);
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn native_engine_add_mask_from_selection(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_id: String,
+    record_history: Option<bool>,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let rec = record_history.unwrap_or(true);
+    let doc_id_emit = doc_id.clone();
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::add_mask_from_selection(&doc_id, &layer_id, rec)
+    })
+    .await
+    .map_err(|e| format!("Add mask from selection worker failed: {e}"))??;
+    if rec {
+        emit_doc_history(&app, &doc_id_emit, &snap.history);
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_remove_mask(
     app: tauri::AppHandle,
     doc_id: String,
@@ -3495,6 +3558,8 @@ pub fn run() {
             recovery_checkpoint,
             recovery_close_session,
             recovery_check_crashed_sessions,
+            recovery_retain_session,
+            recovery_list_closed_sessions,
             recovery_load_session_data,
             timelapse_save_meta,
             timelapse_load_session,
@@ -3514,6 +3579,7 @@ pub fn run() {
             agent_files::agent_list_projects,
             agent_files::agent_project_path,
             agent_files::agent_read_image,
+            agent_files::agent_read_video,
             timelapse_export_ffmpeg,
             timelapse_export_ffmpeg_with_dialog,
             timelapse_capture_app_window,
@@ -3528,6 +3594,7 @@ pub fn run() {
             tablet_get_status,
             native_engine_push_pen_samples,
             native_engine_push_touch_samples,
+            native_engine_push_view_samples,
             native_engine_is_active,
             native_engine_get_status,
             native_engine_retry_gpu,
@@ -3594,12 +3661,22 @@ pub fn run() {
             native_engine_update_layer,
             native_engine_sync_layers,
             native_engine_commit_layers,
+            library_storage::library_load_index,
+            library_storage::library_save_index,
+            library_storage::library_backup_and_reset_index,
+            library_storage::library_write_asset,
+            library_storage::library_read_asset,
+            library_storage::library_delete_asset,
+            library_storage::library_get_stats,
+            library_storage::library_insert_layers_atomic,
             native_engine_clear_layer,
             native_engine_set_background_color,
             native_engine_merge_down,
             native_engine_merge_folder,
             native_engine_merge_visible_to_new_layer,
             native_engine_add_mask,
+            native_engine_add_mask_from_layer,
+            native_engine_add_mask_from_selection,
             native_engine_remove_mask,
             native_engine_resize_canvas,
             native_engine_ingest_dirty_rect,

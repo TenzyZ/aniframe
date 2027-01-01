@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Aniframe",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "io.github.tenzyz.aniframe",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -83,7 +83,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBRTA5NjI3MkFDQTNDQzAKUldUQVBNb3FKNWJnZW9LckltUVliYUplbi9DUEtzejhGWU9rbkpiQnZNNzNqV0xDODB6MmFFczcK",
       "endpoints": [
-        "https://github.com/TenzyZ/aniframe-app/releases/latest/download/latest.json"
+        "https://github.com/TenzyZ/aniframe/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

@@ -92,7 +92,7 @@ function setup(held: VectorStroke[] = []) {
     afterAgentEdit: vi.fn(),
     groups: { raster, vector },
   } as unknown as McpEditorAdapter;
-  const options = { get references() { return editor.references; }, isRevoked: () => editor.revoked };
+  const options = { get references() { return editor.references; }, isRevoked: () => editor.revoked, pictures: true };
   const call = async (args: Record<string, unknown>) =>
     dispatchMcpTool(ctx, 'line_trace', { expectedRevision: computeMcpRevision(snapshot, await adapter.getHistoryKey('doc-1')), ...args }, adapter, options);
   /** The call's error, having checked that nothing was written. */

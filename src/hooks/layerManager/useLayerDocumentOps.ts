@@ -165,7 +165,9 @@ export function useLayerDocumentOps(
       // Paint merged into a vector layer would be lost at its next redraw.
       if (dstLayer.locked || dstLayer.type === 'vector') return null;
 
-      const nextLayers = currentLayers.filter((l) => l.id !== srcLayer.id);
+      const nextLayers = currentLayers
+        .filter((l) => l.id !== srcLayer.id)
+        .map((l) => (l.id === dstLayer.id && srcLayer.isPicture ? { ...l, isPicture: true } : l));
       layersRef.current = nextLayers;
       setLayers(nextLayers);
       setActiveLayerId(dstLayer.id);

@@ -10,7 +10,55 @@ import {
 } from './mcpToolKit';
 
 type Args = Record<string, unknown>;
-export type BatchStep = { tool: string; arguments: Args; as?: string };
+export type CursorId = 1 | 2 | 3 | 4;
+export const CURSOR_IDS: readonly CursorId[] = [1, 2, 3, 4];
+export type BatchStep = { tool: string; arguments: Args; as?: string; cursor?: CursorId };
+
+function stepLayerKey(step: BatchStep): string | null {
+  const layer = step.arguments.layerId ?? step.arguments.targetLayerId;
+  if (typeof layer === 'string' && layer.length > 0) return layer;
+  if (typeof step.as === 'string' && step.as.length > 0) return `$${step.as}`;
+  return null;
+}
+
+/**
+ * Assigns each batch step a cursor 1..4. A step's own `cursor` always wins; steps without one
+ * share a cursor per target layer in order of appearance, up to 4.
+ */
+export function assignStepCursors(steps: readonly BatchStep[], fallback: CursorId = 1): CursorId[] {
+  const used = new Set<CursorId>();
+  const byLayer = new Map<string, CursorId>();
+  for (const step of steps) {
+    if (step.cursor === 1 || step.cursor === 2 || step.cursor === 3 || step.cursor === 4) {
+      used.add(step.cursor);
+      const key = stepLayerKey(step);
+      if (key && !byLayer.has(key)) byLayer.set(key, step.cursor);
+    }
+  }
+  const order: CursorId[] = [
+    fallback,
+    ...CURSOR_IDS.filter((c) => c > fallback),
+    ...CURSOR_IDS.filter((c) => c < fallback),
+  ];
+  const nextFree = (): CursorId => {
+    const free = order.find((c) => !used.has(c));
+    if (free !== undefined) {
+      used.add(free);
+      return free;
+    }
+    return 4;
+  };
+  return steps.map((step) => {
+    if (step.cursor === 1 || step.cursor === 2 || step.cursor === 3 || step.cursor === 4) return step.cursor;
+    const key = stepLayerKey(step);
+    if (!key) return fallback;
+    const existing = byLayer.get(key);
+    if (existing !== undefined) return existing;
+    const assigned = nextFree();
+    byLayer.set(key, assigned);
+    return assigned;
+  });
+}
 export type PaintOperation =
   | { tool: 'fill_polygon'; params: Parameters<McpEditorAdapter['fillPolygon']>[1] }
   | { tool: 'draw_shape'; params: McpShapeRequest }
@@ -39,7 +87,8 @@ interface BatchContext {
   revision: (snapshot: McpEditorSnapshot, historyKey: string) => string;
   assertAccess: () => void;
   prepareStrokes: (args: Args) => Promise<{ strokes: McpStroke[]; tips: McpBrushTip[] }>;
-  commit: (transaction: PaintTransaction) => Promise<PaintReceipt>;
+  fallbackCursor?: CursorId;
+  commit: (transaction: PaintTransaction, cursors: CursorId[]) => Promise<PaintReceipt>;
 }
 
 export const ATOMIC_PAINT_TOOLS = ['fill_polygon', 'draw_shape', 'draw_path', 'draw_strokes', 'retouch_stroke'] as const;
@@ -155,6 +204,7 @@ export async function runAtomicBatch(steps: BatchStep[], batch: BatchContext) {
   if (await adapter.getHistoryKey(ctx.docId) !== historyKey) throw new ToolError('The document history changed.');
   check();
   // Native must repeat the session, active tab, pen and history checks under its commit lock.
-  const receipt = await batch.commit({ ...ctx, historyKey, operations, tips: [...tips.values()] });
+  const stepCursors = assignStepCursors(steps, batch.fallbackCursor ?? 1);
+  const receipt = await batch.commit({ ...ctx, historyKey, operations, tips: [...tips.values()] }, stepCursors);
   return { ...receipt, applied: steps.length, total: steps.length, layers: Object.fromEntries(layers) };
 }

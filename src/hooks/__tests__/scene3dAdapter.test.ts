@@ -198,7 +198,7 @@ describe('3D MCP adapter', () => {
     expect(useStudio3DStore.getState().lighting.grading.ambientIntensity).toBe(before);
   });
 
-  it('opens the studio panel when asked, and needs it to capture', async () => {
+  it('opens the studio panel when asked, closes it on openPanel: false, and needs it to capture', async () => {
     const { adapter } = setup();
     await expect(adapter.studioCapture('doc-1', 256)).rejects.toThrow(/openPanel/);
     const open = vi.spyOn(workspaceStoreActions, 'focusOrOpenPanel').mockImplementation(() => {
@@ -207,6 +207,53 @@ describe('3D MCP adapter', () => {
     await adapter.studioApply('doc-1', { openPanel: true });
     expect(open).toHaveBeenCalledWith('studio-3d');
     expect(adapter.studioState().panelOpen).toBe(true);
+
+    // Put studio-3d in the real workspace layout so openPanel: false removes it cleanly.
+    open.mockRestore();
+    workspaceStoreActions.focusOrOpenPanel('studio-3d');
+    studio3DBridge.capture = () => null;
+    const toggleSpy = vi.spyOn(workspaceStoreActions, 'togglePanelVisibility').mockImplementation((panelId) => {
+      studio3DBridge.capture = undefined;
+      expect(panelId).toBe('studio-3d');
+    });
+    await adapter.studioApply('doc-1', { openPanel: false });
+    expect(toggleSpy).toHaveBeenCalledWith('studio-3d');
+    expect(adapter.studioState().panelOpen).toBe(false);
+
+    // Calling openPanel: false when already closed is a safe no-op and must not reopen the panel.
+    toggleSpy.mockRestore();
+    workspaceStoreActions.togglePanelVisibility('studio-3d'); // ensure removed from layout
+    const reopenGuard = vi.spyOn(workspaceStoreActions, 'togglePanelVisibility');
+    await adapter.studioApply('doc-1', { openPanel: false });
+    expect(reopenGuard).not.toHaveBeenCalled();
+  });
+
+  it('applies celShadowColor, celSoftness 0, exactColors and rimIntensity as one undo step', async () => {
+    const { adapter } = setup();
+    const prevRim = useStudio3DStore.getState().lighting.rim.intensity;
+    await adapter.studioApply('doc-1', {
+      rimIntensity: 0,
+      material: {
+        patch: {
+          celEnabled: true,
+          celSteps: 2,
+          celSoftness: 0,
+          celShadowColor: '#223344',
+          exactColors: true,
+        },
+      },
+    });
+    const after = useStudio3DStore.getState();
+    expect(after.lighting.rim.intensity).toBe(0);
+    expect(after.material).toMatchObject({
+      celEnabled: true,
+      celSteps: 2,
+      celSoftness: 0,
+      celShadowColor: '#223344',
+      exactColors: true,
+    });
+    studio3DStoreActions.undo();
+    expect(useStudio3DStore.getState().lighting.rim.intensity).toBe(prevRim);
   });
 
   it('inserts the studio render as a layer of the document size', async () => {

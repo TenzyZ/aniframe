@@ -262,6 +262,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const currentTool = useToolStore((s) => s.tool);
     const brushSettings = useToolStore((s) => s.brushSettings);
     const fillSettings = useToolStore((s) => s.fillSettings);
+    const selectionMarqueeShape = useToolStore((s) => s.selectionMarqueeShape);
+    const selectionLassoMode = useToolStore((s) => s.selectionLassoMode);
     const textSettings = useToolStore((s) => s.textSettings);
     const frameSettings = useToolStore((s) => s.frameSettings);
     const liquifySettings = useToolStore((s) => s.liquifySettings);
@@ -591,7 +593,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
       if (currentTool === 'fill') {
         const method = fillSettings.method ?? 'refer-all';
         const isSmartFill = method === 'enclose-and-fill' || method === 'paint-unfilled';
-        const smartReferMode = fillSettings.smartReferMode ?? 'refer-reference';
+        const smartReferMode = fillSettings.smartReferMode ?? 'refer-all';
         const encloseTarget = fillSettings.encloseTarget ?? 'all-enclosed';
         const paintUnfilledSize = Math.max(2, Math.min(300, Math.round(fillSettings.brushSize ?? 24)));
         return (
@@ -606,6 +608,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   { id: 'refer-all', label: 'All Visible' },
                   { id: 'refer-active', label: 'Active Layer' },
                   { id: 'refer-reference', label: 'Reference Layer' },
+                  { id: 'refer-selected', label: 'Selected Layers' },
                 ] as const
               ).map((m) => (
                 <button
@@ -723,6 +726,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     options={[
                       { value: 'refer-reference', label: t('Reference') },
                       { value: 'refer-all', label: t('All') },
+                      { value: 'refer-selected', label: t('Selected') },
                       { value: 'active', label: t('Active') },
                     ]}
                   />
@@ -1977,19 +1981,68 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             <div className="grid grid-cols-2 gap-1">
               {(
                 [
-                  { id: 'select-rect', label: 'Rect' },
-                  { id: 'select-lasso', label: 'Lasso' },
-                  { id: 'select-wand', label: 'Wand' },
-                  { id: 'select-pen', label: 'Pen' },
-                  { id: 'select-eraser', label: 'Erase' },
+                  {
+                    key: 'select-rect',
+                    label: 'Rect',
+                    active: currentTool === 'select-rect' && selectionMarqueeShape === 'rect',
+                    onSelect: () => {
+                      toolStoreActions.setSelectionMarqueeShape('rect');
+                      toolStoreActions.selectTool('select-rect');
+                    },
+                  },
+                  {
+                    key: 'select-ellipse',
+                    label: 'Ellipse',
+                    active: currentTool === 'select-rect' && selectionMarqueeShape === 'ellipse',
+                    onSelect: () => {
+                      toolStoreActions.setSelectionMarqueeShape('ellipse');
+                      toolStoreActions.selectTool('select-rect');
+                    },
+                  },
+                  {
+                    key: 'select-lasso',
+                    label: 'Lasso',
+                    active: currentTool === 'select-lasso' && selectionLassoMode === 'lasso',
+                    onSelect: () => {
+                      toolStoreActions.setSelectionLassoMode('lasso');
+                      toolStoreActions.selectTool('select-lasso');
+                    },
+                  },
+                  {
+                    key: 'select-polyline',
+                    label: 'Polyline',
+                    active: currentTool === 'select-lasso' && selectionLassoMode === 'polyline',
+                    onSelect: () => {
+                      toolStoreActions.setSelectionLassoMode('polyline');
+                      toolStoreActions.selectTool('select-lasso');
+                    },
+                  },
+                  {
+                    key: 'select-wand',
+                    label: 'Wand',
+                    active: currentTool === 'select-wand',
+                    onSelect: () => toolStoreActions.selectTool('select-wand'),
+                  },
+                  {
+                    key: 'select-pen',
+                    label: 'Pen',
+                    active: currentTool === 'select-pen',
+                    onSelect: () => toolStoreActions.selectTool('select-pen'),
+                  },
+                  {
+                    key: 'select-eraser',
+                    label: 'Erase',
+                    active: currentTool === 'select-eraser',
+                    onSelect: () => toolStoreActions.selectTool('select-eraser'),
+                  },
                 ] as const
               ).map((s) => (
                 <button
-                  key={s.id}
+                  key={s.key}
                   type="button"
-                  onClick={() => toolStoreActions.selectTool(s.id)}
+                  onClick={s.onSelect}
                   className={`py-1 px-1.5 rounded-ui-sm text-[11px] transition-colors cursor-pointer ${
-                    currentTool === s.id
+                    s.active
                       ? 'bg-ui-control-active text-ui-primary font-medium'
                       : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
@@ -2020,6 +2073,24 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   value={wandSettings.tolerance}
                   onChange={(v) => toolStoreActions.updateWandSettings({ tolerance: v })}
                 />
+                <CompactSlider
+                  label={tc('fill', 'Close Gap')}
+                  valueLabel={`${wandSettings.closeGap ?? 0}px`}
+                  min={0}
+                  max={20}
+                  defaultValue={0}
+                  value={wandSettings.closeGap ?? 0}
+                  onChange={(v) => toolStoreActions.updateWandSettings({ closeGap: v })}
+                />
+                <CompactSlider
+                  label={t('Area Scaling')}
+                  valueLabel={`${(wandSettings.areaScale ?? 0) > 0 ? '+' : ''}${wandSettings.areaScale ?? 0}px`}
+                  min={-20}
+                  max={20}
+                  defaultValue={0}
+                  value={wandSettings.areaScale ?? 0}
+                  onChange={(v) => toolStoreActions.updateWandSettings({ areaScale: v })}
+                />
                 <ToggleSwitch
                   size="xs"
                   label={t('Contiguous')}
@@ -2046,6 +2117,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     { value: 'active', label: t('Active') },
                     { value: 'all', label: t('All') },
                     { value: 'reference', label: t('Ref') },
+                    { value: 'selected', label: t('Selected') },
                   ]}
                 />
               </div>

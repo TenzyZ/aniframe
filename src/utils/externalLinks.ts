@@ -1,10 +1,10 @@
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 
-export const GITHUB_REPO_URL = 'https://github.com/TenzyZ/aniframe-app';
-export const GITHUB_ISSUES_URL = 'https://github.com/TenzyZ/aniframe-app/issues';
+export const GITHUB_REPO_URL = 'https://github.com/TenzyZ/aniframe';
+export const GITHUB_ISSUES_URL = 'https://github.com/TenzyZ/aniframe/issues';
 /** The project Aniframe is based on. Credited in About. */
 export const INK_STUDIO_URL = 'https://github.com/praisesora/inkstudio';
-export const GITHUB_LICENSE_URL = 'https://github.com/TenzyZ/aniframe-app/blob/main/LICENSE';
+export const GITHUB_LICENSE_URL = 'https://github.com/TenzyZ/aniframe/blob/main/LICENSE';
 
 /**
  * Safely opens an external http/https URL in the user's default browser

@@ -35,8 +35,9 @@ describe('Phase 5: 100% Native Rust + wgpu Brush Routing & Serialization', () =>
 
   it('routes 100% of built-in brush presets natively on raster layers and mask mode', () => {
     expect(BUILTIN_BRUSHES.map((b) => b.id)).toEqual([
-      // Pen (10)
+      // Pen (11)
       'g-pen',
+      'solid-ink',
       'real-g-pen',
       'textured-pen',
       'rough-pen',
@@ -46,7 +47,7 @@ describe('Phase 5: 100% Native Rust + wgpu Brush Routing & Serialization', () =>
       'blender-ink-rough',
       'blender-marker-chisel',
       'blender-marker-bold',
-      // Sketch (12)
+      // Sketch (13)
       'mechanical-pencil-03',
       'hb-graphite-pencil',
       'sketch-pencil-2b',
@@ -59,7 +60,8 @@ describe('Phase 5: 100% Native Rust + wgpu Brush Routing & Serialization', () =>
       'square-conte-chalk',
       'textured-chalk-layin',
       'toned-chalk-scumble',
-      // Brush (8)
+      'solid-graphite',
+      // Brush (12)
       'alla-prima-portrait-flat',
       'classical-impasto-filbert',
       'comfy-flat-gouache',
@@ -68,6 +70,10 @@ describe('Phase 5: 100% Native Rust + wgpu Brush Routing & Serialization', () =>
       'lost-and-found-wedge',
       'splash-speed-rake',
       'kolinsky-detail-sable',
+      'gouache-flat',
+      'foliage-dab',
+      'cloud-soft',
+      'dry-brush',
       // Blend (6)
       'chalk-grain-blender',
       'charcoal-paper-tortillon',

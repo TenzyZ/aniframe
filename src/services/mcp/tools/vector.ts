@@ -2,7 +2,7 @@
  * Editable vector layers: draw strokes, read them and change single ones, all by layer and stroke
  * ID, without moving the playhead, the active layer or the selection.
  */
-import type { LayerItem, VectorKnot, VectorStroke } from '../../../types/editor';
+import type { AnimationTimeline, LayerItem, VectorKnot, VectorStroke } from '../../../types/editor';
 import { importSvg, MAX_SVG_BYTES, type SvgImportOptions } from '../../../utils/svgImport';
 import { computeStrokeBounds, withStrokeWidth } from '../../../utils/vectorEngine';
 import {
@@ -34,15 +34,28 @@ export interface VectorChange {
   back?: string[];
 }
 
+/** What may change in the same undo step as new strokes. */
+export interface VectorExtras {
+  timeline?: AnimationTimeline;
+  opacities?: Record<string, number>;
+}
+
 export interface VectorAdapter {
   /** One undo step on the layer's strokes; returns the IDs of the strokes it added. */
-  commit(docId: string, layerId: string, change: VectorChange, label: string): Promise<{ addedIds: string[] }>;
+  commit(
+    docId: string,
+    layerId: string,
+    change: VectorChange,
+    label: string,
+    extras?: VectorExtras
+  ): Promise<{ addedIds: string[] }>;
   /** A new vector layer with its first strokes, as one undo step, left unselected. */
   addLayer(
     docId: string,
-    request: { name: string; aboveLayerId: string | null },
+    request: { name: string; aboveLayerId: string | null; id?: string },
     change: VectorChange,
-    label: string
+    label: string,
+    extras?: VectorExtras
   ): Promise<{ layerId: string; addedIds: string[] }>;
 }
 
@@ -171,14 +184,22 @@ export function vectorDestination(tool: McpToolContext) {
       throw new ToolError(`That folder is locked by the artist. ${NOTHING}`);
     }
   }
-  return { request: { name: newLayer.name.trim() || 'Vector', aboveLayerId } };
+  const request: Parameters<VectorAdapter['addLayer']>[1] = { name: newLayer.name.trim() || 'Vector', aboveLayerId };
+  return { request };
 }
 
-export async function addStrokes(tool: McpToolContext, target: ReturnType<typeof vectorDestination>, add: VectorStroke[], label: string) {
+export async function addStrokes(
+  tool: McpToolContext,
+  target: ReturnType<typeof vectorDestination>,
+  add: VectorStroke[],
+  label: string,
+  extras?: VectorExtras
+) {
   const vector = tool.adapter.groups.vector;
-  if (target.request) return vector.addLayer(tool.ctx.docId, target.request, { add }, label);
+  const rest = extras ? ([extras] as const) : ([] as const);
+  if (target.request) return vector.addLayer(tool.ctx.docId, target.request, { add }, label, ...rest);
   const layerId = target.id;
-  return { layerId, ...(await vector.commit(tool.ctx.docId, layerId, { add }, label)) };
+  return { layerId, ...(await vector.commit(tool.ctx.docId, layerId, { add }, label, ...rest)) };
 }
 
 const vectorDraw: McpTool = {
@@ -530,7 +551,7 @@ const vectorEdit: McpTool = {
 const svgImport: McpTool = {
   name: 'svg_import',
   title: 'Import SVG',
-  description: 'Import SVG XML (data) or a local path (file access) into layerId or newLayer. Returns stroke IDs and skipped features.',
+  description: "Import SVG XML (data) or a .svg file (path) into layerId or newLayer. Returns stroke IDs and skipped features. path: Needs the artist's permission to copy pictures.",
   schema: objectSchema({
     ...destination,
     data: { type: 'string', minLength: 1, maxLength: MAX_SVG_BYTES },
@@ -568,6 +589,3 @@ const svgImport: McpTool = {
 };
 
 export const vectorTools: McpTool[] = [vectorDraw, vectorList, vectorEdit, svgImport];
-
-export const vectorGuide =
-  'VECTOR: Use vector_draw or svg_import for editable strokes and keep the IDs. SVG accepts XML data or a permitted path, centred at fit:contain by default. Check skipped for simplifications. vector_list finds strokes by area. vector_edit fixes one strand. Paint tools refuse vector layers. line_trace turns a scan layer or a shared reference into such strokes, on a newLayer or a targetLayerId: detail 0..1 (0.5) says how closely, minLength (6) drops shorter bits, ink wider than maxLineWidth (24) becomes a filled shape. Trace a crop at a time for a busy page, then correct single lines.';

@@ -20,8 +20,7 @@ import {
   INK_STUDIO_URL,
   openExternalUrl,
 } from '../utils/externalLinks';
-import { getChangelogForVersion } from '../utils/changelog';
-import { ChangelogBox } from './ChangelogBox';
+import { VersionNotes } from './UpdateNotes';
 import { COMMUNITY_LINKS } from './SocialIcons';
 import { isImeComposing, useI18n } from '../i18n';
 
@@ -38,6 +37,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
 }) => {
   const { t, td } = useI18n();
   const isDesktopTauri = isTauriEnvironment();
+  const updateAvailable = useUpdaterStore((s) => s.status === 'available');
   const runtimeAppVersion = useUpdaterStore((s) => s.currentVersion);
   const chromeStyle: ChromeStyle = useUiStore(
     (s) => s.appSettings.appearance?.chromeStyle ?? 'hairline'
@@ -79,7 +79,6 @@ export const AboutModal: React.FC<AboutModalProps> = ({
   }
 
   const version = runtimeAppVersion || APP_VERSION;
-  const changelogEntry = getChangelogForVersion(version) ?? getChangelogForVersion();
   const rawEnvLabel = isDesktopTauri ? 'Desktop' : 'Web';
   const envLabel = t(rawEnvLabel);
   const buildInfo = `Aniframe v${version} (${rawEnvLabel})`;
@@ -102,7 +101,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
     onClose();
     updaterService.openUpdateModal();
     const st = useUpdaterStore.getState().status;
-    if (st !== 'downloading' && st !== 'ready') {
+    if (st !== 'available' && st !== 'downloading' && st !== 'ready') {
       void updaterService.checkForUpdates({ silent: false });
     }
   };
@@ -244,16 +243,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
           </div>
 
           {/* What's New / Changelog */}
-          {changelogEntry && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ui-primary tabular-nums">
-                  {t("What's New in v{version}", { version: changelogEntry.version })}
-                </span>
-              </div>
-              <ChangelogBox entry={changelogEntry} maxHeightClass="max-h-40" />
-            </div>
-          )}
+          <VersionNotes currentVersion={version} />
 
           {/* Links & actions */}
           <div
@@ -302,7 +292,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 className={linkButtonChrome}
               >
                 {inAppUpdatesEnabled() ? <RefreshCw className="w-3.5 h-3.5" /> : <ExternalLink className="w-3.5 h-3.5" />}
-                <span>{inAppUpdatesEnabled() ? t('Updates') : t('Open GitHub Releases')}</span>
+                <span>{!inAppUpdatesEnabled() ? t('Open GitHub Releases') : updateAvailable ? t('Download update') : t('Updates')}</span>
               </button>
             )}
           </div>

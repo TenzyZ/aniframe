@@ -172,10 +172,12 @@ export interface Studio3DMaterialState {
   celEnabled: boolean;
   /** Number of cel shading bands (2..5) */
   celSteps: number;
-  /** Transition softness between cel bands (0.01..0.35) */
+  /** Transition softness between cel bands (0..0.35) */
   celSoftness: number;
   /** Shadow tint for cel shading mode */
   celShadowColor: string;
+  /** Output exact chosen base and shadow colours in cel mode without light tint or post grading */
+  exactColors: boolean;
   /** Screen-space GPU ink outline (silhouette + creases) */
   outlineEnabled: boolean;
   outlineColor: string;
@@ -285,14 +287,14 @@ export const STUDIO_3D_KELVIN_PRESETS: readonly Studio3DKelvinPreset[] = [
 ] as const;
 
 export const STUDIO_3D_CAMERA_PRESETS: readonly Studio3DCameraPresetDef[] = [
-  { id: 'front', label: 'Front', azimuthDeg: 0, elevationDeg: 4, distanceMultiplier: 1.0 },
+  { id: 'front', label: 'Front', azimuthDeg: 0, elevationDeg: 0, distanceMultiplier: 1.0 },
   { id: 'three-quarter-l', label: '3/4 L', azimuthDeg: -34, elevationDeg: 10, distanceMultiplier: 1.02 },
   { id: 'three-quarter-r', label: '3/4 R', azimuthDeg: 34, elevationDeg: 10, distanceMultiplier: 1.02 },
-  { id: 'left', label: 'Left', azimuthDeg: -90, elevationDeg: 4, distanceMultiplier: 1.05 },
-  { id: 'right', label: 'Right', azimuthDeg: 90, elevationDeg: 4, distanceMultiplier: 1.05 },
+  { id: 'left', label: 'Left', azimuthDeg: -90, elevationDeg: 0, distanceMultiplier: 1.05 },
+  { id: 'right', label: 'Right', azimuthDeg: 90, elevationDeg: 0, distanceMultiplier: 1.05 },
   { id: 'low-hero', label: 'Hero', azimuthDeg: -22, elevationDeg: -22, distanceMultiplier: 0.98 },
   { id: 'high', label: 'High', azimuthDeg: 24, elevationDeg: 38, distanceMultiplier: 1.06 },
-  { id: 'back', label: 'Back', azimuthDeg: 180, elevationDeg: 6, distanceMultiplier: 1.05 },
+  { id: 'back', label: 'Back', azimuthDeg: 180, elevationDeg: 0, distanceMultiplier: 1.05 },
 ] as const;
 
 export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = [
@@ -312,6 +314,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#6f6c82',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#7a2515',
       outlineWidth: 1.4,
@@ -334,6 +337,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#6f5b6b',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#6e2318',
       outlineWidth: 1.35,
@@ -356,6 +360,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#543c38',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#4c1e16',
       outlineWidth: 1.4,
@@ -378,6 +383,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#787e91',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#3a3438',
       outlineWidth: 1.25,
@@ -400,6 +406,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#5b5e6b',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#222222',
       outlineWidth: 1.35,
@@ -422,6 +429,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 3,
       celSoftness: 0.08,
       celShadowColor: '#3c485c',
+      exactColors: false,
       outlineEnabled: false,
       outlineColor: '#1a202c',
       outlineWidth: 1.3,
@@ -444,6 +452,7 @@ export const STUDIO_3D_MATERIAL_PRESETS: readonly Studio3DMaterialPresetDef[] = 
       celSteps: 2,
       celSoftness: 0.03,
       celShadowColor: '#8f8ba5',
+      exactColors: false,
       outlineEnabled: true,
       outlineColor: '#912914',
       outlineWidth: 1.45,
@@ -1603,8 +1612,9 @@ export function sanitizeMaterialState(raw: unknown): Studio3DMaterialState {
     scatterColor: sanitizeHexColor(r.scatterColor, fallback.scatterColor),
     celEnabled: Boolean(r.celEnabled),
     celSteps: Math.round(clampFinite(r.celSteps, 2, 5, fallback.celSteps)),
-    celSoftness: clampFinite(r.celSoftness, 0.01, 0.35, fallback.celSoftness),
+    celSoftness: clampFinite(r.celSoftness, 0, 0.35, fallback.celSoftness),
     celShadowColor: sanitizeHexColor(r.celShadowColor, fallback.celShadowColor),
+    exactColors: Boolean(r.exactColors),
     outlineEnabled: Boolean(r.outlineEnabled),
     outlineColor: sanitizeHexColor(r.outlineColor, fallback.outlineColor),
     outlineWidth: clampFinite(r.outlineWidth, 0.5, 3.5, fallback.outlineWidth),

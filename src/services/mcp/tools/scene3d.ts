@@ -67,6 +67,7 @@ interface Studio3DChange {
   light?: { id?: string; add?: Studio3DLightType; remove?: boolean; patch: Partial<Studio3DLight> };
   ambient?: number;
   blackAndWhite?: boolean;
+  rimIntensity?: number;
   material?: { preset?: Studio3DMaterialPresetId; patch: Partial<Studio3DMaterialState> };
   camera?: {
     preset?: string;
@@ -105,9 +106,6 @@ declare module '../mcpToolKit' {
     scene3d: Scene3DAdapter;
   }
 }
-
-export const scene3dGuide =
-  '3D: scene3d_open puts a posable mannequin or a primitive over the canvas and scene3d_set poses it, frames the camera and lights it in one step. Match a storyboard shot with camera yaw, pitch, distance and fov, and matchPerspectiveRuler for backgrounds. The replies show the 3D view; scene3d_preview is for a closer look (overDrawing compares it with the art). scene3d_to_layer bakes a reference or line art to draw over on your own layers. studio3d_set lights simple shapes and uploaded models for light-and-shade reference.';
 
 const MODELS = ['mannequin', 'cube', 'sphere', 'capsule', 'cylinder', 'pyramid'] as const;
 const POSES = ['standing', 'action', 'sitting', 'fists', 'relaxed_palm'] as const;
@@ -259,6 +257,8 @@ function describeStudio(state: Studio3DState) {
     material: {
       preset: state.material.preset, color: state.material.color, roughness: state.material.roughness,
       metalness: state.material.metalness, cel: state.material.celEnabled, celSteps: state.material.celSteps,
+      celSoftness: state.material.celSoftness, celShadowColor: state.material.celShadowColor,
+      exactColors: state.material.exactColors, rimIntensity: lighting.rim.intensity,
       outline: state.material.outlineEnabled, outlineWidth: state.material.outlineWidth,
     },
     camera: {
@@ -274,9 +274,14 @@ function describeStudio(state: Studio3DState) {
 function parseStudioChange(state: Studio3DState, args: Record<string, unknown>): Studio3DChange {
   const { light, material, ...rest } = args as Omit<Studio3DChange, 'light' | 'material'> & {
     light?: Partial<Studio3DLight> & { add?: Studio3DLightType; remove?: boolean };
-    material?: Record<string, unknown> & { preset?: Studio3DMaterialPresetId; cel?: boolean; outline?: boolean };
+    material?: Record<string, unknown> & {
+      preset?: Studio3DMaterialPresetId;
+      cel?: boolean;
+      outline?: boolean;
+      rimIntensity?: number;
+    };
   };
-  if (Object.keys(args).length === 0) throw new ToolError('Give something to change, or openPanel true.');
+  if (Object.keys(args).length === 0) throw new ToolError('Give something to change, or openPanel.');
 
   const scene = describeStudio(state);
   const requireModel = (id: string) => {
@@ -329,18 +334,25 @@ function parseStudioChange(state: Studio3DState, args: Record<string, unknown>):
   }
 
   let materialChange: Studio3DChange['material'];
+  let rimIntensity: number | undefined;
   if (material) {
-    const { preset, cel, outline, ...patch } = material;
-    materialChange = {
-      preset,
-      patch: {
-        ...patch,
-        ...(cel === undefined ? {} : { celEnabled: cel }),
-        ...(outline === undefined ? {} : { outlineEnabled: outline }),
-      },
+    const { preset, cel, outline, rimIntensity: rim, ...patch } = material;
+    rimIntensity = rim;
+    const nextPatch: Partial<Studio3DMaterialState> = {
+      ...patch,
+      ...(cel === undefined ? {} : { celEnabled: cel }),
+      ...(outline === undefined ? {} : { outlineEnabled: outline }),
     };
+    if (preset !== undefined || Object.keys(nextPatch).length > 0) {
+      materialChange = { preset, patch: nextPatch };
+    }
   }
-  return { ...rest, light: lightChange, material: materialChange };
+  return {
+    ...rest,
+    ...(rimIntensity === undefined ? {} : { rimIntensity }),
+    light: lightChange,
+    material: materialChange,
+  };
 }
 
 /** Where `scene3d_to_layer` puts the new layers: above a layer, or on top of the stack. */
@@ -562,7 +574,7 @@ export const scene3dTools: McpTool[] = [
     name: 'studio3d_state',
     title: '3D studio state',
     description:
-      'Read the 3D studio panel, used for light and shade reference: models on the stage, lights, lighting preset, material and camera, and what can be chosen.',
+      'Read the 3D studio panel: stage models, lights, lighting preset, material, camera and options.',
     schema: objectSchema({}),
     kind: 'read',
     run: async (tool) => {
@@ -574,7 +586,7 @@ export const scene3dTools: McpTool[] = [
     name: 'studio3d_set',
     title: 'Set up 3D studio',
     description:
-      'Set up a light study in the 3D studio panel: add or turn a model, pick a lighting preset or change one light, the material and the camera, as one undo step there. openPanel shows the panel, needed to preview it or send it to a layer.',
+      'Set up the 3D studio panel: models, lights, material and camera as one undo step. openPanel shows or closes it.',
     schema: objectSchema({
       openPanel: bool(),
       addModel: { ...text, description: 'Model ID to add next to the others.' },
@@ -609,6 +621,10 @@ export const scene3dTools: McpTool[] = [
         metalness: unitInterval,
         cel: bool('Stepped cel shading.'),
         celSteps: { type: 'integer', minimum: 2, maximum: 5 },
+        celSoftness: number(0, 0.3),
+        celShadowColor: hexColor,
+        exactColors: bool(),
+        rimIntensity: number(0, 1.5),
         outline: bool('Ink outline.'),
         outlineWidth: number(0.5, 3.5),
       }),

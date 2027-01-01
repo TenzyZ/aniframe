@@ -1,3 +1,4 @@
+use crate::local_storage::{check_dir, check_file, read_bounded};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::Manager;
@@ -20,6 +21,16 @@ const MAX_CHECKPOINT_THUMBNAIL_BYTES: usize = 16 * 1024 * 1024; // 16 MB thumbna
 
 static WAL_IO_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// How long an unsaved canvas that was closed stays recoverable.
+pub const CLOSED_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const CLOSED_MARKER: &str = "closed.json";
+const CLOSED_PREFIX: &str = "closed-";
+
+#[derive(Serialize, Deserialize)]
+struct ClosedMarker {
+    closed_at: u64,
+}
 
 static WAL_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -227,7 +238,7 @@ pub fn recovery_root_for_tests() -> PathBuf {
 /// "crashed session" that can never be restored.
 pub fn journal_ready_session_dir(session_id: &str) -> Option<PathBuf> {
     let root = RECOVERY_ROOT.get()?;
-    let dir = root.join(sanitize_session_id(session_id));
+    let dir = session_path(root, session_id).ok()?;
     if dir.join("manifest.json").is_file() {
         Some(dir)
     } else {
@@ -255,6 +266,7 @@ fn append_frame_durable(wal_path: &std::path::Path, frame: &[u8]) -> Result<(), 
     // append-only handle lacks `FILE_WRITE_DATA`, so the `set_len` rollback of a torn frame below
     // would always fail with ERROR_ACCESS_DENIED and leave garbage in the WAL. Appends are
     // serialized by `WAL_IO_LOCK`, so no other writer races the seek.
+    check_file(wal_path)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -301,11 +313,10 @@ fn write_atomic_blocking(dir: &std::path::Path, name: &str, data: &[u8]) -> Resu
     use std::io::Write;
     let seq = WAL_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!("{}.{}.{}.tmp", name, std::process::id(), seq));
-    let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()
-    })();
+    let mut f = std::fs::File::create_new(&tmp)
+        .map_err(|e| format!("Failed to create temporary {name}: {e}"))?;
+    let written = f.write_all(data).and_then(|_| f.sync_all());
+    drop(f);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Failed to write {}: {}", name, e));
@@ -439,6 +450,7 @@ pub fn write_checkpoint_blocking(
     write_atomic_blocking(session_dir, "base_snapshot.bin", base_snapshot)?;
     write_atomic_blocking(session_dir, "manifest.json", manifest_json.as_bytes())?;
     let wal_path = session_dir.join("journal.wal");
+    check_file(&wal_path)?;
     let tail = match wal_watermark {
         Some(mark) => compact_wal(std::fs::read(&wal_path).unwrap_or_default(), mark),
         None => Vec::new(),
@@ -463,25 +475,25 @@ pub fn wal_watermark_blocking(session_dir: &std::path::Path) -> u64 {
 /// checkpoint may drop exactly that prefix and must keep everything appended afterwards.
 pub async fn wal_watermark(app: &tauri::AppHandle, session_id: &str) -> u64 {
     let _wal_guard = WAL_IO_LOCK.lock().await;
-    let wal_path = get_recovery_root(app)
-        .join(sanitize_session_id(session_id))
-        .join("journal.wal");
+    let Ok(dir) = session_path(&get_recovery_root(app), session_id) else {
+        return 0;
+    };
+    let wal_path = dir.join("journal.wal");
     tokio::fs::metadata(&wal_path)
         .await
         .map(|m| m.len())
         .unwrap_or(0)
 }
 
-fn sanitize_session_id(session_id: &str) -> String {
-    let s: String = session_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    if s.is_empty() {
-        "default_session".to_string()
-    } else {
-        s
+/// A session ID is a single generated component. Never map malformed IDs onto another session.
+fn session_path(root: &std::path::Path, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err("Invalid recovery session ID.".into());
     }
+    check_dir(root)?;
+    let dir = root.join(id);
+    check_dir(&dir)?;
+    Ok(dir)
 }
 
 pub async fn init_session(
@@ -490,8 +502,7 @@ pub async fn init_session(
     manifest_json: &str,
 ) -> Result<(), String> {
     let _wal_guard = WAL_IO_LOCK.lock().await;
-    let safe_id = sanitize_session_id(session_id);
-    let session_dir = get_recovery_root(app).join(&safe_id);
+    let session_dir = session_path(&get_recovery_root(app), session_id)?;
     ensure_session_lock(&session_dir).await?;
 
     let lock = SessionLock {
@@ -505,6 +516,8 @@ pub async fn init_session(
     let lock_json = serde_json::to_string_pretty(&lock).map_err(|e| e.to_string())?;
     let manifest = manifest_json.to_string();
     let dir = session_dir.clone();
+    // Open again, so no longer a closed canvas.
+    let _ = tokio::fs::remove_file(session_dir.join(CLOSED_MARKER)).await;
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         write_atomic_blocking(&dir, "session.lock", lock_json.as_bytes())?;
         // Atomic + fsync'd: a crash mid-write must never leave a half-written manifest,
@@ -512,7 +525,7 @@ pub async fn init_session(
         write_atomic_blocking(&dir, "manifest.json", manifest.as_bytes())?;
         let wal_path = dir.join("journal.wal");
         if !wal_path.exists() {
-            let _ = std::fs::File::create(&wal_path);
+            let _ = std::fs::File::create_new(&wal_path);
         }
         Ok(())
     })
@@ -527,6 +540,7 @@ async fn ensure_session_lock(session_dir: &std::path::Path) -> Result<(), String
         .await
         .map_err(|e| format!("Failed to create recovery dir: {}", e))?;
     let lock_path = session_dir.join("session.lock");
+    check_file(&lock_path)?;
     if !tokio::fs::try_exists(&lock_path).await.unwrap_or(false) {
         let lock = SessionLock {
             pid: std::process::id(),
@@ -564,8 +578,7 @@ pub async fn append_wal_entry(
     };
 
     let _wal_guard = WAL_IO_LOCK.lock().await;
-    let safe_id = sanitize_session_id(session_id);
-    let session_dir = get_recovery_root(app).join(&safe_id);
+    let session_dir = session_path(&get_recovery_root(app), session_id)?;
     ensure_session_lock(&session_dir).await?;
     let wal_path = session_dir.join("journal.wal");
 
@@ -598,9 +611,9 @@ pub async fn checkpoint(
     wal_watermark: Option<u64>,
 ) -> Result<(), String> {
     let _wal_guard = WAL_IO_LOCK.lock().await;
-    let safe_id = sanitize_session_id(session_id);
-    let session_dir = get_recovery_root(app).join(&safe_id);
+    let session_dir = session_path(&get_recovery_root(app), session_id)?;
     ensure_session_lock(&session_dir).await?;
+    let _ = tokio::fs::remove_file(session_dir.join(CLOSED_MARKER)).await;
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         write_atomic_blocking(&session_dir, "base_snapshot.bin", &base_snapshot)?;
@@ -608,6 +621,7 @@ pub async fn checkpoint(
         write_atomic_blocking(&session_dir, "manifest.json", manifest_json.as_bytes())?;
 
         let wal_path = session_dir.join("journal.wal");
+        check_file(&wal_path)?;
         let tail = match wal_watermark {
             Some(mark) => compact_wal(std::fs::read(&wal_path).unwrap_or_default(), mark),
             None => Vec::new(),
@@ -625,8 +639,7 @@ pub async fn checkpoint(
 
 pub async fn close_session(app: &tauri::AppHandle, session_id: &str) -> Result<(), String> {
     let _wal_guard = WAL_IO_LOCK.lock().await;
-    let safe_id = sanitize_session_id(session_id);
-    let session_dir = get_recovery_root(app).join(&safe_id);
+    let session_dir = session_path(&get_recovery_root(app), session_id)?;
     if tokio::fs::try_exists(&session_dir).await.unwrap_or(false) {
         tokio::fs::remove_dir_all(&session_dir)
             .await
@@ -635,8 +648,118 @@ pub async fn close_session(app: &tauri::AppHandle, session_id: &str) -> Result<(
     Ok(())
 }
 
+/// What the recovery dialog shows about one session folder.
+fn session_info(dir: &std::path::Path, session_id: String, timestamp: u64, pid: u32) -> CrashedSessionInfo {
+    let thumbnail = read_bounded(&dir.join("thumbnail.png"), MAX_CHECKPOINT_THUMBNAIL_BYTES)
+        .ok().flatten().filter(|bytes| !bytes.is_empty());
+    CrashedSessionInfo {
+        session_id,
+        timestamp,
+        pid,
+        manifest_json: read_bounded(&dir.join("manifest.json"), MAX_CHECKPOINT_MANIFEST_BYTES)
+            .ok().flatten().and_then(|bytes| String::from_utf8(bytes).ok()),
+        has_thumbnail: thumbnail.is_some(),
+        thumbnail_data_url: thumbnail.map(|bytes| format!("data:image/png;base64,{}", to_base64(&bytes))),
+    }
+}
+
+/// Keeps a copy of an unsaved canvas's session as it is now. The copy has its own folder, so that
+/// reopening the same file cannot write over it, and no lock, so it is not a crash. The session
+/// itself is left alone: it is closed only once the canvas has closed. Returns the copy's name.
+fn retain_session_in(root: &std::path::Path, session_id: &str, closed_at: u64) -> Result<String, String> {
+    let dir = session_path(root, session_id)?;
+    if !dir.join("manifest.json").is_file() {
+        return Err("No recovery data was written for this canvas".to_string());
+    }
+    // A restored canvas closed again keeps one prefix.
+    let id = session_id
+        .strip_prefix(CLOSED_PREFIX)
+        .and_then(|rest| rest.split_once('-'))
+        .map_or(session_id, |(_, id)| id);
+    let name = format!("{CLOSED_PREFIX}{closed_at}-{id}");
+    let kept = root.join(&name);
+    std::fs::create_dir(&kept).map_err(|e| format!("Failed to create the recovery copy: {e}"))?;
+    copy_session(&dir, &kept, closed_at).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&kept);
+    })?;
+    Ok(name)
+}
+
+/// The marker goes last, so a copy cut short is never listed.
+fn copy_session(from: &std::path::Path, to: &std::path::Path, closed_at: u64) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("Failed to copy the recovery session: {e}");
+    for name in ["manifest.json", "base_snapshot.bin", "journal.wal", "thumbnail.png"] {
+        let source = from.join(name);
+        check_file(&source)?;
+        if name == "manifest.json" || source.try_exists().map_err(failed)? {
+            std::fs::copy(source, to.join(name)).map_err(failed)?;
+        }
+    }
+    let marker = serde_json::to_vec(&ClosedMarker { closed_at }).map_err(|e| e.to_string())?;
+    write_atomic_blocking(to, CLOSED_MARKER, &marker)
+}
+
+/// The closed canvases still kept, newest first. Deletes those closed `CLOSED_RETENTION_MS` ago or more.
+fn closed_sessions_in(root: &std::path::Path, now: u64) -> Vec<CrashedSessionInfo> {
+    let mut list = Vec::new();
+    if check_dir(root).is_err() {
+        return list;
+    }
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !name.starts_with(CLOSED_PREFIX) {
+            continue;
+        }
+        let Ok(dir) = session_path(root, &name) else { continue };
+        let Some(marker) = read_bounded(&dir.join(CLOSED_MARKER), 1024)
+            .ok().flatten()
+            .and_then(|bytes| serde_json::from_slice::<ClosedMarker>(&bytes).ok())
+        else {
+            continue;
+        };
+        // Only expire copies produced by retain_session_in, never a live or unrelated folder.
+        let prefix = format!("{CLOSED_PREFIX}{}-", marker.closed_at);
+        if !name.starts_with(&prefix) || name.len() == prefix.len()
+            || !matches!(dir.join("session.lock").symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        if now.saturating_sub(marker.closed_at) >= CLOSED_RETENTION_MS {
+            let _ = std::fs::remove_dir_all(&dir);
+        } else {
+            list.push(session_info(&dir, name, marker.closed_at, 0));
+        }
+    }
+    list.sort_by_key(|session| std::cmp::Reverse(session.timestamp));
+    list
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub async fn retain_session(app: &tauri::AppHandle, session_id: &str) -> Result<String, String> {
+    let _wal_guard = WAL_IO_LOCK.lock().await;
+    let (root, id) = (get_recovery_root(app), session_id.to_string());
+    tokio::task::spawn_blocking(move || retain_session_in(&root, &id, now_ms()))
+        .await
+        .map_err(|e| format!("Recovery retention worker failed: {}", e))?
+}
+
+pub async fn list_closed_sessions(app: &tauri::AppHandle) -> Result<Vec<CrashedSessionInfo>, String> {
+    let _wal_guard = WAL_IO_LOCK.lock().await;
+    let root = get_recovery_root(app);
+    tokio::task::spawn_blocking(move || closed_sessions_in(&root, now_ms()))
+        .await
+        .map_err(|e| format!("Recovery listing worker failed: {}", e))
+}
+
 pub async fn check_crashed_sessions(app: &tauri::AppHandle) -> Result<Vec<CrashedSessionInfo>, String> {
     let root = get_recovery_root(app);
+    check_dir(&root)?;
     if !tokio::fs::try_exists(&root).await.unwrap_or(false) {
         return Ok(Vec::new());
     }
@@ -648,52 +771,24 @@ pub async fn check_crashed_sessions(app: &tauri::AppHandle) -> Result<Vec<Crashe
     let mut crashed_list = Vec::new();
 
     while let Ok(Some(entry)) = read_dir.next_entry().await {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Ok(path) = session_path(&root, &name) else { continue };
 
         let lock_path = path.join("session.lock");
-        if !tokio::fs::try_exists(&lock_path).await.unwrap_or(false) {
+        if !tokio::fs::try_exists(&lock_path).await.unwrap_or(false) || path.join(CLOSED_MARKER).is_file() {
             continue;
         }
 
-        let lock_data = match tokio::fs::read_to_string(&lock_path).await {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        let Ok(Some(lock_data)) = read_bounded(&lock_path, 4096) else { continue };
 
-        let lock: SessionLock = match serde_json::from_str(&lock_data) {
+        let lock: SessionLock = match serde_json::from_slice(&lock_data) {
             Ok(l) => l,
             Err(_) => continue,
         };
 
         // If the process with that PID is dead/stale, it crashed!
         if !is_process_running(lock.pid) {
-            let session_id = entry.file_name().to_string_lossy().to_string();
-
-            let manifest_path = path.join("manifest.json");
-            let manifest_json = tokio::fs::read_to_string(&manifest_path).await.ok();
-
-            let thumb_path = path.join("thumbnail.png");
-            let mut has_thumbnail = false;
-            let mut thumbnail_data_url = None;
-
-            if let Ok(thumb_bytes) = tokio::fs::read(&thumb_path).await {
-                if !thumb_bytes.is_empty() {
-                    has_thumbnail = true;
-                    thumbnail_data_url = Some(format!("data:image/png;base64,{}", to_base64(&thumb_bytes)));
-                }
-            }
-
-            crashed_list.push(CrashedSessionInfo {
-                session_id,
-                timestamp: lock.timestamp,
-                pid: lock.pid,
-                manifest_json,
-                has_thumbnail,
-                thumbnail_data_url,
-            });
+            crashed_list.push(session_info(&path, name, lock.timestamp, lock.pid));
         }
     }
 
@@ -722,21 +817,23 @@ pub async fn load_session_data(
     app: &tauri::AppHandle,
     session_id: &str,
 ) -> Result<RecoveryReplayData, String> {
-    let safe_id = sanitize_session_id(session_id);
-    let session_dir = get_recovery_root(app).join(&safe_id);
+    let session_dir = session_path(&get_recovery_root(app), session_id)?;
     if !tokio::fs::try_exists(&session_dir).await.unwrap_or(false) {
         return Err(format!("Session {} does not exist", session_id));
     }
 
     let manifest_path = session_dir.join("manifest.json");
+    check_file(&manifest_path)?;
     let manifest_json = tokio::fs::read_to_string(&manifest_path)
         .await
         .map_err(|e| format!("Failed to read manifest.json: {}", e))?;
 
     let snapshot_path = session_dir.join("base_snapshot.bin");
+    check_file(&snapshot_path)?;
     let base_snapshot = tokio::fs::read(&snapshot_path).await.ok();
 
     let wal_path = session_dir.join("journal.wal");
+    check_file(&wal_path)?;
     let wal_entries = match tokio::fs::read(&wal_path).await {
         Ok(wal_bytes) => parse_wal_frames(&wal_bytes),
         Err(_) => Vec::new(),
@@ -1059,6 +1156,107 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn closed_cleanup_requires_matching_name_marker_and_no_lock() {
+        let root = temp_session_dir("closed-ownership");
+        let marker = serde_json::to_vec(&ClosedMarker { closed_at: 10 }).unwrap();
+        for name in ["doc-1", "closed-9-doc-1", "closed-10-", "closed-10-live", "closed-10-large"] {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join(CLOSED_MARKER), &marker).unwrap();
+        }
+        std::fs::write(root.join("closed-10-live/session.lock"), b"{}").unwrap();
+        let mut oversized = marker;
+        oversized.resize(1025, b' ');
+        std::fs::write(root.join("closed-10-large").join(CLOSED_MARKER), oversized).unwrap();
+        assert!(closed_sessions_in(&root, 11).is_empty());
+        assert!(closed_sessions_in(&root, 10 + CLOSED_RETENTION_MS).is_empty());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 5);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_accepts_only_session_ids_and_known_regular_files() {
+        let root = temp_session_dir("closed-files");
+        for id in ["", ".", "..", "doc/1", "doc\\1", "doc:1"] {
+            assert!(session_path(&root, id).is_err());
+        }
+        let id = "doc-123456-a_b";
+        let open = session_path(&root, id).unwrap();
+        std::fs::create_dir(&open).unwrap();
+        std::fs::write(open.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(open.join("unrelated.tmp"), b"partial").unwrap();
+        std::fs::create_dir(open.join("base_snapshot.bin")).unwrap();
+        assert!(retain_session_in(&root, id, 9).is_err());
+        assert!(open.join("manifest.json").is_file());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        std::fs::remove_dir(open.join("base_snapshot.bin")).unwrap();
+        let copy = retain_session_in(&root, id, 9).unwrap();
+        assert!(!root.join(copy).join("unrelated.tmp").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn closed_unsaved_canvas_is_copied_and_kept_seven_days() {
+        let root = temp_session_dir("closed");
+        let open = root.join("doc-1");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(open.join("manifest.json"), br#"{"documentName":"Cat"}"#).unwrap();
+        std::fs::write(open.join("base_snapshot.bin"), b"pixels").unwrap();
+        std::fs::write(open.join("session.lock"), b"{}").unwrap();
+
+        let closed_at = 1_000_000;
+        // The name of the copy comes back, so that an abandoned close can drop that one alone.
+        let copy = retain_session_in(&root, "doc-1", closed_at).unwrap();
+        assert_eq!(copy, "closed-1000000-doc-1");
+        // A name already taken is refused, never written over.
+        assert!(retain_session_in(&root, "doc-1", closed_at).is_err());
+        assert!(root.join(&copy).join(CLOSED_MARKER).is_file());
+        // The canvas may still fail to close, so its own session stays as it was.
+        assert_eq!(std::fs::read(open.join("base_snapshot.bin")).unwrap(), b"pixels");
+        assert!(open.join("session.lock").is_file());
+        assert!(!open.join(CLOSED_MARKER).exists());
+        // Reopening the same file writes over the old session, never over the kept copy.
+        std::fs::write(open.join("base_snapshot.bin"), b"newer").unwrap();
+        std::fs::remove_dir_all(&open).unwrap();
+
+        let week = closed_at + CLOSED_RETENTION_MS;
+        let kept = closed_sessions_in(&root, week - 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].session_id, "closed-1000000-doc-1");
+        assert_eq!(kept[0].timestamp, closed_at);
+        assert_eq!(kept[0].manifest_json.as_deref(), Some(r#"{"documentName":"Cat"}"#));
+        let folder = root.join(&kept[0].session_id);
+        assert_eq!(std::fs::read(folder.join("base_snapshot.bin")).unwrap(), b"pixels");
+        assert!(!folder.join("session.lock").exists(), "without a lock it is not listed as a crash");
+
+        // Restored and closed again: still one prefix.
+        retain_session_in(&root, "closed-1000000-doc-1", closed_at + 5).unwrap();
+        assert_eq!(closed_sessions_in(&root, week)[0].session_id, "closed-1000005-doc-1");
+
+        assert!(closed_sessions_in(&root, week + 5).is_empty());
+        assert!(!root.join("closed-1000005-doc-1").exists(), "expired canvases are deleted");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retaining_fails_loudly_and_leaves_the_session_when_no_copy_can_be_made() {
+        let root = temp_session_dir("closed-fails");
+        assert!(retain_session_in(&root, "doc-2", 5).is_err(), "nothing was written for this canvas");
+
+        let open = root.join("doc-1");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(open.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(open.join("session.lock"), b"{}").unwrap();
+        // A file where the copy's folder would go.
+        std::fs::write(root.join("closed-5-doc-1"), b"in the way").unwrap();
+
+        assert!(retain_session_in(&root, "doc-1", 5).is_err());
+        assert!(open.join("manifest.json").is_file() && open.join("session.lock").is_file());
+        assert!(closed_sessions_in(&root, 5).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

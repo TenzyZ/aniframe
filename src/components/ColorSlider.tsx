@@ -580,7 +580,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                   : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
-              <span className="-rotate-90 whitespace-nowrap text-[8.5px] font-ui-mono tracking-wider">
+              <span className="-rotate-90 whitespace-nowrap text-[10px] font-ui-mono tracking-wider">
                 CMYK
               </span>
             </button>

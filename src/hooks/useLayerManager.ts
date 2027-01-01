@@ -470,6 +470,8 @@ export function useLayerManager({
     loadDocument: documentOps.loadDocument,
     switchDocumentSession: documentOps.switchDocumentSession,
     addLayerMask: propertiesAndMasks.addLayerMask,
+    addLayerMaskFromLayer: propertiesAndMasks.addLayerMaskFromLayer,
+    addLayerMaskFromSelection: propertiesAndMasks.addLayerMaskFromSelection,
     removeLayerMask: propertiesAndMasks.removeLayerMask,
     toggleLayerMask: propertiesAndMasks.toggleLayerMask,
     runWithoutLayerHistory,

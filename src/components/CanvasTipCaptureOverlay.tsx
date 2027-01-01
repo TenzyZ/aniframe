@@ -4,6 +4,7 @@ import { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
 import { CanvasDimensions } from '../types/editor';
 import { getCanvasToViewportMatrix } from '../utils/canvasUtils';
 import {
+  canvasTipCaptureKeepsColors,
   finishCanvasTipCapture,
   getCanvasTipCaptureSessionId,
   isCanvasTipCaptureActive,
@@ -110,7 +111,9 @@ export const CanvasTipCaptureOverlay: React.FC<CanvasTipCaptureOverlayProps> = R
             finishCanvasTipCapture(null, sessionId);
             return;
           }
-          const dataUrl = createTipFromRgba(flat.rgba, flat.width, flat.height);
+          const dataUrl = createTipFromRgba(flat.rgba, flat.width, flat.height, {
+            preserveColor: canvasTipCaptureKeepsColors(),
+          });
           if (!dataUrl) {
             uiStoreActions.showToast(t('No ink found in that area — try a darker mark'));
             setBox(null);

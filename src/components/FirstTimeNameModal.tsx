@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User, Check } from 'lucide-react';
 import { isImeComposing, useI18n } from '../i18n';
+import { useDialogFocus } from './ui/useDialogFocus';
 
 interface FirstTimeNameModalProps {
   isOpen: boolean;
@@ -13,6 +14,23 @@ export const FirstTimeNameModal: React.FC<FirstTimeNameModalProps> = ({
 }) => {
   const { t } = useI18n();
   const [name, setName] = useState('');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocus(isOpen, dialogRef);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onSaveName(name.trim() || t('Artist'));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, name, onSaveName, t]);
 
   if (!isOpen) return null;
 
@@ -24,9 +42,11 @@ export const FirstTimeNameModal: React.FC<FirstTimeNameModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="first-time-name-title"
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
     >
       <div className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-full max-w-[400px] overflow-hidden text-xs text-ui-primary">

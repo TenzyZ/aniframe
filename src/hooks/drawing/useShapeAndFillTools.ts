@@ -54,6 +54,7 @@ import { t } from '../../i18n';
 import { liquifyNeedsGpuMessage } from '../../utils/nativeGpuApi';
 import { PushHistoryStepFn } from './types';
 import { guardCollabEdit } from '../../utils/collabEditGuard';
+import { drawingsOffScreen, noBoundaryMessage } from './fillBoundary';
 
 export type EyedropperSampleRadius = 0 | 1 | 2 | 5;
 
@@ -291,6 +292,7 @@ function buildNativeShapeParams(
 
 function mapFillReferMode(mode: string | undefined): NativeFillReferMode {
   if (mode === 'refer-reference') return 'refer-reference';
+  if (mode === 'refer-selected') return 'refer-selected';
   if (mode === 'active' || mode === 'refer-active') return 'refer-active';
   return 'refer-all';
 }
@@ -1121,6 +1123,7 @@ export function useShapeAndFillTools({
         const isTransparentInk = useToolStore.getState().isTransparentColor;
         const targetLayerId = activeLayerId;
 
+        const referMode = mapFillReferMode(fillSettings.method);
         void nativeFloodFillDoc(
           {
             x: px,
@@ -1131,8 +1134,10 @@ export function useShapeAndFillTools({
             areaScale: fillSettings.areaScale ?? 0,
             antiAlias: fillSettings.antiAlias ?? true,
             opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
-            referMode: mapFillReferMode(fillSettings.method),
+            referMode,
+            ...(referMode === 'refer-selected' ? { selectedLayerIds } : {}),
             layerId: targetLayerId,
+            hiddenLayerIds: drawingsOffScreen(),
           },
           docId
         )
@@ -1142,6 +1147,11 @@ export function useShapeAndFillTools({
             }
           })
           .catch((err) => {
+            const boundaryMsg = noBoundaryMessage(err);
+            if (boundaryMsg) {
+              showToast?.(boundaryMsg);
+              return;
+            }
             console.warn('Native flood fill failed:', err);
             showToast?.(t('Fill failed'));
           });
@@ -1543,6 +1553,7 @@ export function useShapeAndFillTools({
         const targetLayerId = activeLayerId;
         if (!guardCollabEdit(targetLayerId)) return true;
 
+        const smartReferMode = mapFillReferMode(fillSettings.smartReferMode ?? 'refer-all');
         const opPromise =
           activeMethod === 'enclose-and-fill'
             ? nativeEncloseFillDoc(
@@ -1554,9 +1565,11 @@ export function useShapeAndFillTools({
                   areaScale: fillSettings.smartAreaScale ?? 1,
                   antiAlias: fillSettings.antiAlias ?? true,
                   opacity: fillOpacity,
-                  referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
+                  referMode: smartReferMode,
+                  ...(smartReferMode === 'refer-selected' ? { selectedLayerIds } : {}),
                   encloseTarget: fillSettings.encloseTarget ?? 'all-enclosed',
                   layerId: targetLayerId,
+                  hiddenLayerIds: drawingsOffScreen(),
                 },
                 docId
               )
@@ -1571,8 +1584,10 @@ export function useShapeAndFillTools({
                     areaScale: fillSettings.smartAreaScale ?? 1,
                     antiAlias: fillSettings.antiAlias ?? true,
                     opacity: fillOpacity,
-                    referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
+                    referMode: smartReferMode,
+                    ...(smartReferMode === 'refer-selected' ? { selectedLayerIds } : {}),
                     layerId: targetLayerId,
+                    hiddenLayerIds: drawingsOffScreen(),
                   },
                   docId
                 )
@@ -1597,7 +1612,12 @@ export function useShapeAndFillTools({
               );
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            const boundaryMsg = noBoundaryMessage(err);
+            if (boundaryMsg) {
+              showToast?.(boundaryMsg);
+            }
+          });
         return true;
       }
 
@@ -1756,6 +1776,7 @@ export function useShapeAndFillTools({
       handleSampleColor,
       activeLayerId,
       activeLayer,
+      selectedLayerIds,
       layers,
       isLayerEffectivelyVisible,
       pushHistoryStep,

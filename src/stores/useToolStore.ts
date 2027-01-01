@@ -5,6 +5,8 @@ import {
   CanvasColorMode,
   CspBrush,
   WandSettings,
+  SelectionMarqueeShape,
+  SelectionLassoMode,
   FillSettings,
   TextSettings,
   FrameSettings,
@@ -85,6 +87,8 @@ export interface ToolStoreState {
   recentColors: string[];
   quickModifiers: QuickModifiersState;
   wandSettings: WandSettings;
+  selectionMarqueeShape: SelectionMarqueeShape;
+  selectionLassoMode: SelectionLassoMode;
   fillSettings: FillSettings;
   textSettings: TextSettings;
   frameSettings: FrameSettings;
@@ -346,12 +350,17 @@ const createInitialToolState = (): ToolStoreState => {
       contiguous: true,
       antiAlias: true,
       referMode: 'active',
+      closeGap: 0,
+      areaScale: 0,
     },
+    selectionMarqueeShape: 'rect',
+    selectionLassoMode: 'lasso',
     fillSettings: {
       method: 'refer-all',
       tolerance: 32,
       opacity: 1,
-      smartReferMode: 'refer-reference',
+      // A new drawing has no Reference layer, and a fill that needs one does nothing without it.
+      smartReferMode: 'refer-all',
       encloseTarget: 'all-enclosed',
       smartCloseGap: 10,
       smartAreaScale: 1,
@@ -1258,6 +1267,14 @@ export const toolStoreActions = {
     useToolStore.setState((prev) => ({
       wandSettings: { ...prev.wandSettings, ...patch },
     }));
+  },
+
+  setSelectionMarqueeShape(shape: SelectionMarqueeShape): void {
+    useToolStore.setState({ selectionMarqueeShape: shape });
+  },
+
+  setSelectionLassoMode(mode: SelectionLassoMode): void {
+    useToolStore.setState({ selectionLassoMode: mode });
   },
 
   updateFillSettings(patch: Partial<FillSettings>): void {

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Crop, FlipVertical2, FolderOpen, Loader2, Trash2 } from 'lucide-react';
+import { Crop, FlipVertical2, FolderOpen, Loader2, Palette, Trash2 } from 'lucide-react';
 import type { BrushSettings } from '../../types/editor';
 import { DEFAULT_BRISTLE_SETTINGS } from '../../types/editor';
 import { getPreloadedBuiltinTipImage } from '../../utils/presetBrushes';
@@ -84,6 +84,7 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
   const userTips = useUserTips();
   const hasOpenDocument = useDocumentStore(selectHasOpenDocument);
   const [busy, setBusy] = useState<null | 'import' | 'capture' | 'invert'>(null);
+  const [keepColors, setKeepColors] = useState<boolean>(false);
 
   const builtinUrls = useMemo(
     () => BUILTIN_TIP_TILES.map((tile) => ({ tile, url: tile.generate() })),
@@ -93,7 +94,7 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
   const currentTip = bs.customTipDataUrl || '';
   const bristle = { ...DEFAULT_BRISTLE_SETTINGS, ...(bs.bristle || {}) };
 
-  const applyTip = (dataUrl: string) => {
+  const applyTip = (dataUrl: string, isColor = false) => {
     if (!dataUrl) {
       onPatch({
         customTipDataUrl: undefined,
@@ -111,30 +112,40 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
       customTipImage: getPreloadedBuiltinTipImage(dataUrl),
       subTips: undefined,
       subTipImages: undefined,
-      isColorTip: false,
+      isColorTip: Boolean(isColor),
       isDualToneTip: false,
       bristle: { ...bristle, profile: 'custom' },
     });
   };
 
-  const storeAndApply = (dataUrl: string, source: UserBrushTip['source'], fileName?: string) => {
-    const saved = addUserTip({ name: nextUserTipName(source, fileName), dataUrl, source });
+  const storeAndApply = (
+    dataUrl: string,
+    source: UserBrushTip['source'],
+    fileName?: string,
+    isColor = false
+  ) => {
+    const saved = addUserTip({
+      name: nextUserTipName(source, fileName),
+      dataUrl,
+      source,
+      isColor,
+    });
     if (!saved) {
       uiStoreActions.showToast(t('Tip applied, but the tip library is full — delete a few tips to keep new ones'));
     }
-    applyTip(dataUrl);
+    applyTip(dataUrl, isColor);
   };
 
   const handleImport = async (file: File) => {
     setBusy('import');
     try {
       const res = await readImageFileAsDataUrl(file);
-      const tip = await createTipFromImageDataUrl(res.dataUrl);
+      const tip = await createTipFromImageDataUrl(res.dataUrl, { preserveColor: keepColors });
       if (!tip) {
         uiStoreActions.showToast(t('That picture has no ink to turn into a tip'));
         return;
       }
-      storeAndApply(tip, 'import', file.name);
+      storeAndApply(tip, 'import', file.name, keepColors);
     } catch {
       uiStoreActions.showToast(t('Unsupported or corrupted image file.'));
     } finally {
@@ -145,8 +156,8 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
   const handleCapture = async () => {
     setBusy('capture');
     try {
-      const tip = await startCanvasTipCapture();
-      if (tip) storeAndApply(tip, 'canvas');
+      const tip = await startCanvasTipCapture({ keepColors });
+      if (tip) storeAndApply(tip, 'canvas', undefined, keepColors);
     } finally {
       setBusy(null);
     }
@@ -157,7 +168,7 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
     setBusy('invert');
     try {
       const inverted = await invertTipDataUrl(currentTip);
-      if (inverted) applyTip(inverted);
+      if (inverted) applyTip(inverted, false);
       else uiStoreActions.showToast(t('Nothing left after inverting this tip'));
     } catch {
       // ignore unreadable tip
@@ -209,7 +220,7 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
               testId={`brush-tip-user-${tip.id}`}
               label={tip.name}
               selected={tip.dataUrl === currentTip}
-              onClick={() => applyTip(tip.dataUrl)}
+              onClick={() => applyTip(tip.dataUrl, Boolean(tip.isColor))}
               onDelete={() => removeUserTip(tip.id)}
               deleteLabel={t('Delete tip {name}', { name: tip.name })}
             >
@@ -229,7 +240,7 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             data-testid="brush-tip-import"
@@ -255,6 +266,22 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
           >
             <Crop className="w-3.5 h-3.5 text-ui-accent" />
             <span>{t('Capture from Canvas')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="brush-tip-keep-colors"
+            aria-pressed={keepColors}
+            disabled={busy !== null}
+            onClick={() => setKeepColors((prev) => !prev)}
+            title={t('Keep original colours from the canvas or image instead of turning it into an ink mask')}
+            className={`h-7 px-2.5 rounded-ui-xs border text-[10.5px] flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+              keepColors
+                ? 'border-ui-accent bg-ui-accent-subtle text-ui-primary font-medium'
+                : 'border-ui-default bg-ui-control hover:bg-ui-control-hover text-ui-secondary'
+            }`}
+          >
+            <Palette className={`w-3.5 h-3.5 ${keepColors ? 'text-ui-accent' : 'text-ui-muted'}`} />
+            <span>{t('Keep colours')}</span>
           </button>
           {currentTip && (
             <button
@@ -285,10 +312,15 @@ export const BrushStudioTipTab: React.FC<BrushStudioTipTabProps> = ({ bs, onPatc
         <p className="text-[10.5px] leading-snug text-ui-muted">
           {userTips.length === 0
             ? t('Import an image to create a sampled tip.')
-            : t('Dark ink becomes the tip, paper becomes empty. Saved tips: {count}/{max}', {
-                count: userTips.length,
-                max: MAX_USER_TIPS,
-              })}
+            : keepColors
+              ? t('Original colours are kept as a colour stamp. Saved tips: {count}/{max}', {
+                  count: userTips.length,
+                  max: MAX_USER_TIPS,
+                })
+              : t('Dark ink becomes the tip, paper becomes empty. Saved tips: {count}/{max}', {
+                  count: userTips.length,
+                  max: MAX_USER_TIPS,
+                })}
         </p>
       </StudioSection>
     </div>

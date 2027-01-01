@@ -1,5 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef } from 'react';
 import {
+  AdjustmentLayerType,
   AnimationTimeline,
   BlendMode,
   CanvasSelection,
@@ -31,6 +32,7 @@ import {
   LassoFillPreview,
 } from '../hooks/drawing/useShapeAndFillTools';
 import { extractPersistableTextStyle } from '../utils/textSettings';
+import { AgentConsentCard } from './AgentConsentCard';
 import { AgentExportNotice } from './AgentExportNotice';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import { AutoAction } from '../utils/autoActionEngine';
@@ -521,7 +523,6 @@ export interface AppShellProps {
     onUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
     onAddAnimationCel: (frameIndex: number) => void;
     onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
-    onDeleteAnimationCel: (frameIndex: number) => void;
     onSelectCelLayer: (layerId: string) => void;
   };
   // RightSidebar props
@@ -577,7 +578,7 @@ export interface AppShellProps {
   toggleMaskLinked: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentLayerType
   ) => void;
   handleOpenLayerStylesModal: (layerId?: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
@@ -1319,7 +1320,6 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
                     dimensions={dimensions}
                     onAddCel={canvasProps.onAddAnimationCel}
                     onCelAction={canvasProps.onAnimationCelAction}
-                    onDeleteCel={canvasProps.onDeleteAnimationCel}
                     onSelectCelLayer={canvasProps.onSelectCelLayer}
                     activeLayerId={activeLayerId}
                   />
@@ -1402,6 +1402,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         </div>
 
         <AgentExportNotice />
+        <AgentConsentCard />
 
         <AppearanceStudioLazyHost showToast={showToast} />
 

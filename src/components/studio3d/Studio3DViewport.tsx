@@ -339,7 +339,7 @@ export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewp
         const renderer = rendererRef.current;
         const scene = sceneRef.current;
         const gizmoScene = gizmoSceneRef.current;
-        const colorRT = colorRTRef.current;
+        let colorRT = colorRTRef.current;
         const normalDepthRT = normalDepthRTRef.current;
         const normalDepthMat = normalDepthMatRef.current;
         const postScene = postSceneRef.current;
@@ -354,6 +354,29 @@ export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewp
         syncOrthoFrustum();
         activeCamRef.current = cam;
 
+        const wantExactHardCel =
+          state.material.celEnabled && state.material.exactColors && state.material.celSoftness <= 0.0001;
+        const isWebGL2 = renderer.capabilities.isWebGL2;
+        const wantedSamples = wantExactHardCel ? 0 : isWebGL2 && state.quality !== 'low' ? 4 : 0;
+        const wantedFilter = wantExactHardCel ? THREE.NearestFilter : THREE.LinearFilter;
+        if (colorRT.samples !== wantedSamples || colorRT.texture.minFilter !== wantedFilter) {
+          const rtW = colorRT.width;
+          const rtH = colorRT.height;
+          colorRT.dispose();
+          const rebuilt = new THREE.WebGLRenderTarget(rtW, rtH, {
+            minFilter: wantedFilter,
+            magFilter: wantedFilter,
+            format: THREE.RGBAFormat,
+            type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
+            samples: wantedSamples,
+          });
+          colorRTRef.current = rebuilt;
+          if (!normalDepthRTRef.current) {
+            postUniforms.tNormalDepth.value = rebuilt.texture;
+          }
+          colorRT = rebuilt;
+        }
+
         // Sync post-process uniforms
         postUniforms.tDiffuse.value = colorRT.texture;
         postUniforms.uExposure.value = state.lighting.grading.exposure;
@@ -365,6 +388,7 @@ export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewp
         postUniforms.uOutlineWidth.value = state.material.outlineWidth;
         postUniforms.uOutlineSensitivity.value = state.material.outlineSensitivity;
         postUniforms.uCelEnabled.value = state.material.celEnabled ? 1.0 : 0.0;
+        postUniforms.uExactColors.value = state.material.exactColors ? 1.0 : 0.0;
 
         const effectiveBgMode = options?.forceTransparentBg
           ? 3
@@ -381,8 +405,13 @@ export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewp
         postUniforms.uGroundColor.value.set(state.lighting.sky.groundColor);
 
         const prevGridVis = gridHelperRef.current?.visible ?? false;
+        const prevShadowVis = shadowPlaneRef.current?.visible ?? false;
         if (options?.hideGrid && gridHelperRef.current) {
           gridHelperRef.current.visible = false;
+        }
+        // Floor shadow blends semi-transparent black over the render target, breaking exact cel swatches.
+        if (state.material.celEnabled && state.material.exactColors && shadowPlaneRef.current) {
+          shadowPlaneRef.current.visible = false;
         }
 
         // PASS 1: Lit main 3D scene -> offscreen colorRT (with transparent clear)
@@ -440,6 +469,9 @@ export const Studio3DViewport = forwardRef<Studio3DViewportHandle, Studio3DViewp
 
         if (options?.hideGrid && gridHelperRef.current) {
           gridHelperRef.current.visible = prevGridVis;
+        }
+        if (shadowPlaneRef.current) {
+          shadowPlaneRef.current.visible = prevShadowVis;
         }
 
         // PASS 3: Fullscreen Post-Process Composite -> screen

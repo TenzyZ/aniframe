@@ -320,6 +320,8 @@ pub struct CpuViewportRenderer {
     last_view: Option<(CpuViewParams, u32, u32, usize)>,
     last_lod: u8,
     pub cache_budget_bytes: usize,
+    /// Solid backing to spot holes in paint: replaces the artboard background and hides paper.
+    backing: Option<u32>,
 }
 
 impl Default for CpuViewportRenderer {
@@ -349,6 +351,7 @@ impl CpuViewportRenderer {
             height: 0,
             last_view: None,
             last_lod: 0,
+            backing: None,
             cache_budget_bytes: 160 * 1024 * 1024,
         }
     }
@@ -359,6 +362,14 @@ impl CpuViewportRenderer {
         self.lod_tiles.clear();
         self.layer_keys.clear();
         self.last_view = None;
+    }
+
+    pub fn set_backing(&mut self, rgb: Option<[u8; 3]>) {
+        let backing = rgb.map(pack_opaque);
+        if self.backing != backing {
+            self.backing = backing;
+            self.last_view = None;
+        }
     }
 
     /// Forces the next `render` to redraw the whole viewport.
@@ -399,7 +410,9 @@ impl CpuViewportRenderer {
                 continue;
             }
             let clipped = meta.clipped.unwrap_or(false);
-            let visible = doc.is_layer_effectively_visible(&meta.id);
+            // The GPU path hides paper through the cel overrides, which this renderer does not take.
+            let visible = doc.is_layer_effectively_visible(&meta.id)
+                && !(self.backing.is_some() && Document::is_background_layer_id(&meta.id));
             let opacity = doc.effective_opacity(&meta.id);
             let mask = layer.grid.has_mask && meta.mask_enabled.unwrap_or(true);
             if meta.layer_type == LayerType::Adjustment {
@@ -684,6 +697,7 @@ impl CpuViewportRenderer {
                 doc_w,
                 doc_h,
                 params,
+                self.backing,
             );
         }
         self.last_view = Some((*params, doc_w, doc_h, doc_ident));
@@ -1392,6 +1406,7 @@ fn render_rect(
     doc_w: u32,
     doc_h: u32,
     params: &CpuViewParams,
+    backing: Option<u32>,
 ) {
     let matte = pack_opaque(params.matte_rgb);
     let inv_scale = 1.0 / (1u32 << grid.lod) as f32;
@@ -1413,7 +1428,9 @@ fn render_rect(
                 if dx < 0.0 || dy < 0.0 || dx >= doc_wf || dy >= doc_hf {
                     *out = matte;
                 } else {
-                    let bg = if checker {
+                    let bg = if let Some(solid) = backing {
+                        solid
+                    } else if checker {
                         if (((dx as i32) >> 4) + ((dy as i32) >> 4)) & 1 == 1 {
                             CHECKER_LIGHT
                         } else {

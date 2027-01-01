@@ -187,7 +187,11 @@ impl Harness {
         assert!(v["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("use only these tools"));
+            .contains("Use only these tools"));
+        assert!(v["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("4 cursors"));
         assert!(v["result"]["instructions"]
             .as_str()
             .unwrap()
@@ -513,7 +517,7 @@ async fn mcp_invalid_interface_results_become_tool_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mcp_calls_expire_run_one_at_a_time_and_cannot_draw_late() {
+async fn mcp_calls_expire_and_cannot_draw_late() {
     let _g = SERIAL.lock().await;
     let h = start(Duration::from_millis(400)).await;
     let sid = h.initialize().await;
@@ -521,13 +525,6 @@ async fn mcp_calls_expire_run_one_at_a_time_and_cannot_draw_late() {
     // Unclaimed call: times out, reports that nothing changed.
     let first = h.post_bg(&sid, call(1, "draw_strokes", json!({})));
     let ev = h.next_event();
-    // A second call while the first is waiting is refused, not queued.
-    let busy = h.post(Some(&sid), call(2, "canvas_state", json!({}))).await;
-    assert_eq!(busy.json()["result"]["isError"], true);
-    assert!(busy.json()["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("still running"));
     let r = first.await.unwrap();
     let text = r.json()["result"]["content"][0]["text"]
         .as_str()
@@ -695,6 +692,14 @@ async fn mcp_start_validates_the_tool_catalog() {
         ACTIVE.lock().is_none(),
         "refused starts leave nothing running"
     );
+    // Up to 128 tools are accepted (beyond the old 96 limit).
+    let hundred: Vec<Value> = (0..100)
+        .map(|i| json!({"name": format!("t{i}"), "description": "x", "inputSchema": schema}))
+        .collect();
+    let ok = start_session("doc".into(), hundred, events.clone(), CALL_DEADLINE)
+        .await
+        .expect("100 tools should fit in MAX_TOOLS = 128");
+    stop_session(Some(&ok.session_id));
 }
 
 #[test]
@@ -869,5 +874,64 @@ async fn a_call_names_the_client_that_made_it() {
         serde_json::to_value(&event).unwrap()["clientId"],
         json!(client)
     );
+    stop_session(Some(&h.start.session_id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn mcp_allows_four_parallel_calls_refuses_fifth_and_counts_deadline_from_claim() {
+    let _g = SERIAL.lock().await;
+    let h = start(Duration::from_millis(350)).await;
+    let sid = h.initialize().await;
+
+    // Launch 4 calls concurrently: all 4 enter the interface queue.
+    let mut replies = Vec::new();
+    for i in 1..=4 {
+        replies.push(h.post_bg(&sid, call(i, "canvas_state", json!({}))));
+    }
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        events.push(h.next_event());
+    }
+
+    // A 5th call on a one-time grant while 4 are in flight is refused with the busy message.
+    let fifth = h.post(Some(&sid), call(5, "canvas_state", json!({}))).await;
+    assert_eq!(fifth.status, 200, "{}", fifth.body);
+    assert_eq!(fifth.json()["result"]["isError"], true);
+    assert!(fifth.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("still running"));
+
+    // Process the 4 calls serially, each taking 150ms (total 600ms > 350ms single-call deadline).
+    // Calls 3 and 4 only get claimed past 350ms, and must still succeed because time runs from claim.
+    for (idx, ev) in events.into_iter().enumerate() {
+        assert!(
+            claim(&h.start.session_id, &ev.request_id),
+            "call {} should still be claimable while waiting in the queue",
+            idx + 1
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        respond(
+            &h.start.session_id,
+            &ev.request_id,
+            json!({ "content": [{ "type": "text", "text": format!("done-{}", idx + 1) }] }),
+        )
+        .expect("call within claim deadline should succeed");
+    }
+
+    let mut texts = Vec::new();
+    for r in replies {
+        let resp = r.await.unwrap();
+        assert_eq!(resp.status, 200);
+        assert!(resp.json()["result"]["isError"].is_null(), "{}", resp.body);
+        texts.push(
+            resp.json()["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    texts.sort();
+    assert_eq!(texts, vec!["done-1", "done-2", "done-3", "done-4"]);
     stop_session(Some(&h.start.session_id));
 }

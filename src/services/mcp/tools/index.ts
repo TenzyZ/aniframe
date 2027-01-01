@@ -1,18 +1,29 @@
 import type { McpTool } from '../mcpToolKit';
-import { canvasSetupGuide, canvasSetupTools } from './canvasSetup';
-import { storyboardGuide, storyboardTools } from './storyboard';
-import { scene3dGuide, scene3dTools } from './scene3d';
-import { layerEffectsGuide, layerEffectsTools } from './layerEffects';
-import { layerShapesGuide, layerShapesTools } from './layerShapes';
-import { filesGuide, filesTools } from './files';
-import { checkpointGuide, checkpointTools } from './checkpoints';
-import { rasterGuide, rasterTools } from './raster';
-import { referenceOverlayGuide, referenceOverlayTools } from './referenceOverlay';
-import { referenceGuide, referenceTools } from './references';
-import { vectorGuide, vectorTools } from './vector';
-import { copyRegionGuide, copyRegionTools } from './copyRegion';
+import { canvasSetupTools } from './canvasSetup';
+import { storyboardTools } from './storyboard';
+import { scene3dTools } from './scene3d';
+import { layerEffectsTools } from './layerEffects';
+import { layerShapesTools } from './layerShapes';
+import { filesTools } from './files';
+import { checkpointTools } from './checkpoints';
+import { rasterTools } from './raster';
+import { referenceOverlayTools } from './referenceOverlay';
+import { referenceTools } from './references';
+import { vectorTools } from './vector';
+import { copyRegionTools } from './copyRegion';
 import { lineTraceTools } from './lineTrace';
-import { tracksGuide, trackTools } from './tracks';
+import { regionTools } from './regions';
+import { trackTools } from './tracks';
+import { inkOverTools } from './inkOver';
+import { viewTools } from './view';
+import { strokeLiveTools } from './strokeLive';
+import { gapTools } from './gaps';
+import { referencePinTools } from './referencePin';
+import { videoTools } from './video';
+import { motionPlanTools } from './motionPlan';
+import { animationPlayTools } from './animationPlay';
+import { compareGuideTools } from './compareGuide';
+import { lightTableTools } from './lightTable';
 
 // To add tools, export a `McpTool[]` from `./<feature>.ts` and spread it below.
 export const MCP_TOOL_MODULES: readonly McpTool[] = [
@@ -29,20 +40,16 @@ export const MCP_TOOL_MODULES: readonly McpTool[] = [
   ...vectorTools,
   ...lineTraceTools,
   ...copyRegionTools,
+  ...regionTools,
   ...trackTools,
-];
-export const MCP_GUIDES: readonly string[] = [
-  storyboardGuide,
-  canvasSetupGuide,
-  scene3dGuide,
-  layerEffectsGuide,
-  layerShapesGuide,
-  filesGuide,
-  checkpointGuide,
-  rasterGuide,
-  referenceOverlayGuide,
-  referenceGuide,
-  vectorGuide,
-  copyRegionGuide,
-  tracksGuide,
+  ...inkOverTools,
+  ...viewTools,
+  ...strokeLiveTools,
+  ...gapTools,
+  ...referencePinTools,
+  ...videoTools,
+  ...motionPlanTools,
+  ...animationPlayTools,
+  ...compareGuideTools,
+  ...lightTableTools,
 ];

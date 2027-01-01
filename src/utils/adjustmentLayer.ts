@@ -5,9 +5,14 @@ export const ADJUSTMENT_NAME_TEMPLATES: Record<AdjustmentLayerData['type'], stri
   'gradient-map': 'Gradient Map {n}',
   levels: 'Levels {n}',
   'color-balance': 'Color Balance {n}',
+  'brightness-contrast': 'Brightness/Contrast {n}',
+  'hue-saturation': 'Hue/Saturation {n}',
+  posterize: 'Posterize {n}',
+  invert: 'Invert {n}',
+  threshold: 'Threshold {n}',
 };
 
-/** A new adjustment layer of this kind, which changes nothing until edited (except the gradient map). */
+/** A new adjustment layer of this kind, which changes nothing until edited (except gradient map, invert, posterize, threshold). */
 export function defaultAdjustmentData(type: AdjustmentLayerData['type']): AdjustmentLayerData {
   switch (type) {
     case 'curves':
@@ -46,6 +51,33 @@ export function defaultAdjustmentData(type: AdjustmentLayerData['type']): Adjust
         midtones: [0, 0, 0],
         highlights: [0, 0, 0],
         preserveLuminosity: true,
+      };
+    case 'brightness-contrast':
+      return {
+        type: 'brightness-contrast',
+        brightness: 0,
+        contrast: 0,
+      };
+    case 'hue-saturation':
+      return {
+        type: 'hue-saturation',
+        hue: 0,
+        saturation: 0,
+        lightness: 0,
+      };
+    case 'posterize':
+      return {
+        type: 'posterize',
+        levels: 4,
+      };
+    case 'invert':
+      return {
+        type: 'invert',
+      };
+    case 'threshold':
+      return {
+        type: 'threshold',
+        threshold: 128,
       };
   }
 }

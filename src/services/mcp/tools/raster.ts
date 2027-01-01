@@ -6,9 +6,11 @@
 import { getFolderDescendantIds } from '../../../hooks/layerManager/layerTreeOps';
 import { isFolderLikeLayer, type LayerItem } from '../../../types/editor';
 import { buildCelVisibilityOverrides, getCelSpanAtFrame, MAIN_TRACK_ID, trackView } from '../../../utils/animationEngine';
-import { compositeOver, cropRgba, intersectRect, shrinkRgba, unionRect, type Rect, type Rgba } from '../../../utils/pixelPatch';
+import { compositeOver, cropRgba, enlargeRgba, enlargement, intersectRect, shrinkRgba, unionRect, type PixelMode, type Rect, type Rgba } from '../../../utils/pixelPatch';
+import { checkCoverage } from '../../../utils/coverageCheck';
 import { extractInkAsync } from '../../../utils/scanCleanupAsync';
 import { guideToShow, withGuide } from '../liveView/guide';
+import { ENLARGE_NEEDS_CROP, toDocumentPixels } from '../liveView/pixels';
 import { MCP_LIMITS, celTrack, coordinate, frame, hexColor, layerId, objectSchema, revision, type JsonSchema } from '../mcpSchema';
 import {
   ToolError,
@@ -47,6 +49,7 @@ declare module '../mcpToolKit' {
 }
 
 const MAX_SIDE = 4096;
+const DEFAULT_PREVIEW_SIDE = 1568;
 /** Leaves room below the 12 MiB message limit once base64 encoded. */
 const MAX_PNG_BYTES = 8 * 1024 * 1024;
 const MAX_DATA_LENGTH = 12 * 1024 * 1024;
@@ -60,6 +63,53 @@ export const rectSchema: JsonSchema = objectSchema(
   },
   ['x', 'y', 'width', 'height']
 );
+
+export const pixelsSchema: JsonSchema = { type: 'string', enum: ['sharp', 'smooth'], description: 'Enlarged edges. Default sharp.' };
+export const backingSchema: JsonSchema = { type: 'string', enum: ['none', 'green'], description: 'green: no paper, holes show and are counted.' };
+
+/** A picture without paper over bright green, with what the paint missed counted before it is shrunk. */
+function onGreen(ground: Rgba, area: Rect, maxSize: number) {
+  const { seeThrough, halfThrough, spots } = checkCoverage(ground);
+  const across = area.width / ground.width;
+  const down = area.height / ground.height;
+  const boxes = spots.map((spot) => ({
+    x: area.x + Math.floor(spot.x * across),
+    y: area.y + Math.floor(spot.y * down),
+    width: Math.ceil(spot.width * across),
+    height: Math.ceil(spot.height * down),
+    pixels: spot.pixels,
+  }));
+  const shown = shrinkRgba(ground, maxSize);
+  const green = new Uint8ClampedArray(shown.rgba.length);
+  for (let i = 0; i < green.length; i += 4) green.set([0, 255, 0, 255], i);
+  const image: Rgba = { width: shown.width, height: shown.height, rgba: compositeOver(green, shown.rgba) };
+  const found = boxes.length
+    ? `Inside the painted shape: ${seeThrough} see-through and ${halfThrough} half-through pixels; largest at ${boxes
+        .map((b) => `(${b.x}, ${b.y}) ${b.width}x${b.height}`)
+        .join(', ')}.`
+    : 'No holes inside the painted shape.';
+  const reduced = across > 1 ? ` Counted on a picture reduced ${across.toFixed(1)} times.` : '';
+  return { image, coverage: { seeThrough, halfThrough, boxes }, text: `Green: nothing painted. ${found}${reduced}` };
+}
+
+/** Renders `area` without the paper layers and puts it on green. The document is not touched. */
+export async function renderOnGreen(
+  adapter: McpEditorAdapter,
+  snapshot: McpEditorSnapshot,
+  docId: string,
+  area: Rect,
+  visibility: Record<string, boolean>,
+  maxSize: number
+) {
+  const paper = Object.fromEntries(snapshot.layers.filter(isBackgroundLayer).map((l) => [l.id, false]));
+  const whole = area.x === 0 && area.y === 0 && area.width === snapshot.width && area.height === snapshot.height;
+  const ground = await adapter.groups.raster.render(docId, {
+    maxSize: Math.min(MAX_SIDE, Math.max(area.width, area.height)),
+    crop: whole ? null : area,
+    visibility: { ...visibility, ...paper },
+  });
+  return onGreen(ground, area, maxSize);
+}
 
 export const pictureProperties: Record<string, JsonSchema> = {
   path: { type: 'string', minLength: 1, maxLength: 1024, description: 'Full path of a picture up to 32 MB.' },
@@ -195,7 +245,7 @@ export const rasterTools: McpTool[] = [
     name: 'raster_write',
     title: 'Replace layer pixels',
     description:
-      'Replace a rectangle of a raster layer, transparency included, with top left at x, y. Give data (an 8-bit PNG, used pixel for pixel) or clear with a size to erase. One undo step. Works on any cel without moving the playhead.',
+      "Erase a rectangle of a raster layer or cel (clear), or replace its pixels (data, an 8-bit PNG). data: Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -233,7 +283,7 @@ export const rasterTools: McpTool[] = [
     name: 'cel_import',
     title: 'Import into a drawing',
     description:
-      'Put a picture straight into the drawing shown at a frame, without moving the playhead. mode over (default) paints it on top; replace swaps the whole drawing for it. Give path (permanent connection only) or data.',
+      "Import a picture from path or data into the cel at a frame (mode over or replace). Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -258,7 +308,7 @@ export const rasterTools: McpTool[] = [
     name: 'ink_extract',
     title: 'Clean up line art',
     description:
-      'Turn scanned line art on a raster layer into soft-edged ink on transparency, in one undo step. adaptive (default) copes with uneven lighting; global cuts at threshold. despeckle removes dots up to that many pixels. Duplicate the layer first to keep the scan.',
+      "Turn line art on a raster layer into ink on transparency (adaptive or global threshold, optional despeckle). On a picture layer: Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -302,12 +352,15 @@ export const rasterTools: McpTool[] = [
     name: 'full_preview',
     title: 'Full-size preview',
     description:
-      'Look at the whole canvas, or one layer or folder alone, at full size with transparency. frame looks at another moment without moving the playhead. paper false leaves out the Background. guide true also shows the tracing guide.',
+      'Look at the canvas, or one layer or folder alone, with transparency (default 1568 px longest side, maxSize up to 4096). frame previews another moment; paper false hides Background; guide true shows the tracing guide; backing green finds missed paint.',
     schema: objectSchema({
       layerId: { ...layerId, description: 'Show this layer or folder alone, even a cel that is not current.' },
       frame,
       crop: rectSchema,
-      maxSize: { type: 'integer', minimum: 64, maximum: MAX_SIDE, description: 'Longest side. Defaults to full size, up to 4096.' },
+      maxSize: { type: 'integer', minimum: 64, maximum: MAX_SIDE, description: 'Longest side. Defaults to 1568 (or actual size if smaller), up to 4096.' },
+      enlarge: { type: 'number', minimum: 1, maximum: 8, description: 'Crop zoom.' },
+      pixels: pixelsSchema,
+      backing: backingSchema,
       paper: { type: 'boolean' },
       guide: { type: 'boolean' },
     }),
@@ -317,6 +370,8 @@ export const rasterTools: McpTool[] = [
       const only = args.layerId as string | undefined;
       const crop = (args.crop as Rect | undefined) ?? null;
       if (crop) requireInside(snapshot, crop);
+      const enlarge = args.enlarge as number | undefined;
+      if (!crop && enlarge !== undefined && enlarge > 1) throw new ToolError(ENLARGE_NEEDS_CROP);
       const timeline = at === undefined ? snapshot.timeline : requireTimeline(snapshot);
       if (timeline && at !== undefined && at >= timeline.totalFrames) {
         throw new ToolError(`The timeline has ${timeline.totalFrames} frames (0..${timeline.totalFrames - 1}).`);
@@ -342,27 +397,40 @@ export const rasterTools: McpTool[] = [
       }
       if (args.paper === false) for (const layer of snapshot.layers.filter(isBackgroundLayer)) visibility[layer.id] = false;
       const area = crop ?? { x: 0, y: 0, width: snapshot.width, height: snapshot.height };
-      const maxSize = (args.maxSize as number | undefined) ?? Math.min(MAX_SIDE, Math.max(area.width, area.height));
+      // Asking to enlarge asks for more than the area's own size, so that is no longer the limit.
+      const maxSize = (args.maxSize as number | undefined)
+        ?? (enlarge === undefined ? Math.min(DEFAULT_PREVIEW_SIDE, Math.max(area.width, area.height)) : DEFAULT_PREVIEW_SIDE);
+      const green = args.backing === 'green';
+      let missed: ReturnType<typeof onGreen> | null = null;
       let image: Rgba;
       if (ownPixelsOf) {
         await requireIdle(adapter, options);
         const painted = await adapter.groups.raster.readLayer(ctx.docId, ownPixelsOf.id);
-        image = shrinkRgba({ width: area.width, height: area.height, rgba: cropRgba(painted, area) }, maxSize);
+        const own = { width: area.width, height: area.height, rgba: cropRgba(painted, area) };
+        if (green) missed = onGreen(own, area, maxSize);
+        image = missed ? missed.image : shrinkRgba(own, maxSize);
       } else {
-        image = await adapter.groups.raster.render(ctx.docId, { maxSize, crop, visibility });
+        if (green) missed = await renderOnGreen(adapter, snapshot, ctx.docId, area, visibility, maxSize);
+        image = missed ? missed.image : await adapter.groups.raster.render(ctx.docId, { maxSize, crop, visibility });
       }
+      // By default this shows actual pixels, so `enlarge` has to ask.
+      const pixels = (args.pixels as PixelMode | undefined) ?? 'sharp';
+      const factor = enlargement(area, maxSize, enlarge ?? 1, pixels);
+      const scale = factor > 1 ? factor : image.width / area.width;
+      image = enlargeRgba(image, factor, pixels);
       const shown = guideToShow(ctx.docId, options.references);
-      if (args.guide === true && 'guide' in shown) image = withGuide(image, area, shown.guide);
+      // The guide goes on the enlarged picture, over the area those pixels really cover.
+      const covered = factor > 1 ? { ...area, width: image.width / factor, height: image.height / factor } : area;
+      if (args.guide === true && 'guide' in shown) image = withGuide(image, covered, shown.guide);
       return pngResult(
         image,
         `${image.width}x${image.height} pixels of the area ${area.width}x${area.height} at (${area.x}, ${area.y}).${
+          scale === 1 ? '' : ` ${toDocumentPixels(scale, crop ?? undefined)}`
+        }${factor > 1 ? ` Enlarged ${pixels}.` : ''}${missed ? ` ${missed.text}` : ''}${
           ownPixelsOf ? ` "${ownPixelsOf.name}" is hidden or clipped, so these are its own pixels, without mask, opacity or effects.` : ''
         }`,
-        { width: image.width, height: image.height, area }
+        { width: image.width, height: image.height, area, ...(scale === 1 ? {} : { scale }), ...(missed && { coverage: missed.coverage }) }
       );
     },
   },
 ];
-
-export const rasterGuide =
-  'PIXELS: raster_read and raster_write copy exact regions of one layer, cel_import puts a picture into the drawing at a frame, and ink_extract turns a scan into ink on transparency. None of them moves the playhead. full_preview shows the canvas or one layer at full size with transparency. Coordinates are document pixels.';

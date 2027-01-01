@@ -1450,6 +1450,7 @@ export function useDocumentLifecycle({
       if (id === curActiveId && useUiStore.getState().isCanvasTextureModalOpen) {
         uiStoreActions.setCanvasTextureModalOpen(false);
       }
+      const unsaved = storeState.documents.some((d) => d.id === id && d.isDirty);
       const next = storeState.documents.filter((d) => d.id !== id);
       if (id !== curActiveId) {
         documentStoreActions.setDocuments(next);
@@ -1516,7 +1517,9 @@ export function useDocumentLifecycle({
         artworkTimeTracker.removeDocument(id);
         globalTimelapseManager.detachSession(id).catch(console.warn);
         documentStore.closeSession(id).catch(console.warn);
-        recoveryService.closeSession(id).catch(console.warn);
+        // With the engine, unsaved work was copied to "Recently Closed" before the canvas closed.
+        const end = () => recoveryService.closeSession(id);
+        (unsaved && !isNativeCanvasActive() ? recoveryService.retainSession(id).then(end) : end()).catch(console.warn);
         if (!nativeAck && isNativeCanvasActive()) {
           void closeNativeDocument(id);
         }
@@ -1539,6 +1542,16 @@ export function useDocumentLifecycle({
           id === before.activeDocumentId && remaining.length > 0
             ? remaining[remaining.length - 1].id
             : null;
+        let copy: string | null = null;
+        try {
+          // Unsaved work stays under "Recently Closed" for 7 days; copy it while the engine holds it.
+          if (before.documents.some((d) => d.id === id && d.isDirty)) copy = await recoveryService.retainSession(id);
+        } catch (err) {
+          showToast(t('Could not keep your unsaved work, so the tab stays open. Save the canvas or free disk space, then try again. ({error})', {
+            error: err instanceof Error ? err.message : String(err),
+          }));
+          return;
+        }
         try {
           if (switchedToId) await switchNativeDocument(switchedToId, { throwOnError: true });
           try {
@@ -1550,6 +1563,7 @@ export function useDocumentLifecycle({
           }
         } catch (err) {
           // Tab, session and recovery data stay as they are; the user can retry.
+          if (copy) void recoveryService.discardCrashedSession(copy);
           showToast(t('Could not close the tab: {error}', {
             error: err instanceof Error ? err.message : String(err),
           }));
@@ -1708,7 +1722,9 @@ export function useDocumentLifecycle({
         if (remainingCount === 0) {
           uiStoreActions.setRecoveryModal(false);
         }
-        showToast(t('Crashed session discarded'));
+        showToast(
+          useUiStore.getState().recoveryModalKind === 'closed' ? t('Closed canvas discarded') : t('Crashed session discarded')
+        );
       } catch (err: unknown) {
         console.warn('[Recovery] Discard error:', err);
       }
@@ -1750,6 +1766,8 @@ export function useDocumentLifecycle({
               total: sessionIds.length,
             })
           );
+        } else if (useUiStore.getState().recoveryModalKind === 'closed') {
+          showToast(t('Closed canvas discarded'));
         } else {
           showToast(
             discardedIds.length === 1
@@ -2120,6 +2138,10 @@ export function useDocumentLifecycle({
 
         try {
           const saveRes = await saveToExistingHandle(docData, docSavedInfo!);
+          if (saveRes.savedAs) {
+            applySavedMetadata(saveRes.savedAs, true);
+            return 'saved';
+          }
           applySavedMetadata(
             {
               name: docSavedInfo!.name,
@@ -2133,6 +2155,7 @@ export function useDocumentLifecycle({
           );
           return 'saved';
         } catch (err: unknown) {
+          if (err instanceof Error && err.message === 'Save canceled') return 'canceled';
           console.warn('Direct handle/path save failed, prompting with Save As:', err);
           try {
             const info = await promptSaveAs(docData, preferredExt, true, { initialDir });
@@ -2357,7 +2380,7 @@ export function useDocumentLifecycle({
             extension: prepared.extension,
           }
         );
-        applyIncrementalMetadata({
+        applyIncrementalMetadata(saveRes.savedAs ?? {
           name: prepared.fileName,
           path: prepared.path,
           extension: prepared.extension,
@@ -2656,6 +2679,7 @@ export const DocumentLifecycleManager: React.FC<DocumentLifecycleManagerProps> =
     // 1. Scan for unfinalized crashed WAL sessions on launch
     useEffect(() => {
       void reportSplashProgress(85, 'Restoring workspace...');
+      void recoveryService.listClosedSessions();
       recoveryService
         .checkForCrashedSessions()
         .then((sessions) => {

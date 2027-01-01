@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AdjustmentLayerType,
   AnimationTimeline,
   CanvasDimensions,
   CanvasSelection,
@@ -30,10 +31,21 @@ import {
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
-  importBrushFile,
+  importBrushPackFile,
 } from '../utils/inkbBrushFormat';
 import { getCachedCustomBrushes } from '../utils/brushStorage';
 import { DEFAULT_BRUSH_PRESET_ID } from '../utils/brushPresetManager';
+import { findGapsOnActiveLayer } from '../stores/useGapStore';
+import {
+  clearMotionPlan,
+  removeCompareGuide,
+  startMotionMarks,
+  toggleGreenBacking,
+  toggleSharpPixels,
+  useCompareGuideStore,
+  useInspectStore,
+  useMotionPlanStore,
+} from '../stores';
 import { Bug } from 'lucide-react';
 import { COMMUNITY_LINKS } from '../components/SocialIcons';
 import { GITHUB_ISSUES_URL, openExternalUrl } from '../utils/externalLinks';
@@ -57,6 +69,8 @@ import {
 } from '../types/workspace';
 import { listVisiblePanelIds } from '../utils/workspacePresets';
 import { isTauriEnvironment } from './useMultiplayer';
+import { recoveryService } from '../services/recoveryService';
+import { setLightPin } from '../stores/useLightTableStore';
 import { inAppUpdatesEnabled, updaterService } from '../services/updaterService';
 import { useUpdaterStore } from '../stores/useUpdaterStore';
 import { useI18n } from '../i18n';
@@ -133,10 +147,12 @@ export interface UseAppMenuSectionsParams {
   toggleTone?: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentLayerType
   ) => void;
   addLayerMask: (layerId: string) => void;
-  removeLayerMask: (layerId: string) => void;
+  addLayerMaskFromLayer?: (targetLayerId: string, sourceLayerId: string) => void;
+  addLayerMaskFromSelection?: (targetLayerId: string) => void;
+  removeLayerMask: (layerId: string, apply?: boolean) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;
   duplicateLayer: (layerId: string) => void;
@@ -158,6 +174,7 @@ export interface UseAppMenuSectionsParams {
   handleUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
   handleAddAnimationCel: (frameIndex: number) => void;
   handleAnimationCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  handleOpenAssignLayersModal?: () => void;
   handleAddDefaultFrameFolder?: () => void;
   handleRasterizeLayer?: (layerId: string) => void;
   isTimelapseRecording?: boolean;
@@ -226,6 +243,8 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     toggleTone,
     handleOpenAdjustmentModal,
     addLayerMask,
+    addLayerMaskFromLayer,
+    addLayerMaskFromSelection,
     removeLayerMask,
     toggleLayerMask,
     toggleMaskLinked,
@@ -248,6 +267,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     handleUpdateAnimationTimeline,
     handleAddAnimationCel,
     handleAnimationCelAction,
+    handleOpenAssignLayersModal,
     handleAddDefaultFrameFolder,
     handleRasterizeLayer,
     isTimelapseRecording = false,
@@ -297,12 +317,43 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   }, [shortcutOverrides]);
   const searchCommandsShortcut = sc('app.searchCommands');
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
+  const sharpPixels = useInspectStore((s) => s.pixels === 'sharp');
+  const greenBacking = useInspectStore((s) => s.backing);
+  const openDocId = useDocumentStore((s) => s.activeDocumentId);
+  const hasMotionPlan = useMotionPlanStore((s) => Boolean(openDocId && s.plans[openDocId]));
+  const hasComparison = useCompareGuideStore((s) => Boolean(openDocId && s.guides[openDocId]));
   const [canvasGrid, setCanvasGrid] = useState(readCanvasGrid);
   useEffect(() => subscribeCanvasGrid(setCanvasGrid), []);
   const visiblePanels = useMemo(() => listVisiblePanelIds(workspaceLayout), [workspaceLayout]);
   const [symmetryRuler, updateSymmetryRuler] = useSymmetryRulerState();
   const isSymmetryActive = symmetryRuler.enabled && symmetryRuler.mode !== 'off';
   const validLayerIds = useMemo(() => new Set(layers.map((l) => l.id)), [layers]);
+
+  const layerBelowActive = useMemo(() => {
+    if (!activeLayer) return null;
+    const activeIdx = layers.findIndex((l) => l.id === activeLayer.id);
+    if (activeIdx < 0) return null;
+    const descendants = new Set<string>([activeLayer.id]);
+    if (isFolderLikeLayer(activeLayer)) {
+      let growing = true;
+      while (growing) {
+        growing = false;
+        for (const l of layers) {
+          if (l.parentId && descendants.has(l.parentId) && !descendants.has(l.id)) {
+            descendants.add(l.id);
+            growing = true;
+          }
+        }
+      }
+    }
+    for (let i = activeIdx + 1; i < layers.length; i++) {
+      const cand = layers[i];
+      if (descendants.has(cand.id)) continue;
+      if (cand.id === 'layer-bg' || cand.id.startsWith('layer-bg') || cand.type === 'adjustment') continue;
+      return cand;
+    }
+    return null;
+  }, [activeLayer, layers]);
   const celInsertAvail = useMemo(
     () =>
       activeAnimationTimeline
@@ -333,6 +384,19 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             shortcut: sc('file.open'),
             onClick: handleTriggerOpenFile,
           },
+          ...(isTauriEnvironment()
+            ? [
+                {
+                  id: 'file-recently-closed',
+                  label: t('Recently Closed...'),
+                  onClick: async () => {
+                    const closed = await recoveryService.listClosedSessions();
+                    if (closed.length === 0) showToast(t('No recently closed canvases'));
+                    else uiStoreActions.setRecoveryModal(true, closed, 'closed');
+                  },
+                },
+              ]
+            : []),
           {
             id: 'file-import-svg',
             label: t('Import SVG') + '...',
@@ -355,18 +419,25 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'file-import-brush',
-            label: t('Import Brush (.inkb, .sut)...'),
+            label: t('Import Brush (.inkb, .sut, .abr)...'),
             onClick: () => {
               const input = document.createElement('input');
               input.type = 'file';
-              input.accept = '.inkb,.sut';
+              input.accept = '.inkb,.sut,.abr';
               input.onchange = async () => {
                 const file = input.files?.[0];
                 if (file) {
                   try {
                     uiStoreActions.setLoading(true, t('Importing Brush: {name}...', { name: file.name }));
-                    const parsedBrush = await importBrushFile(file);
-                    showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
+                    const res = await importBrushPackFile(file);
+                    showToast(
+                      res.groupName
+                        ? t('Imported {count} brushes into "{group}"', {
+                            count: res.brushes.length,
+                            group: res.groupName,
+                          })
+                        : t('Imported brush "{name}"', { name: res.brushes[0].name })
+                    );
                   } catch (err: unknown) {
                     const msg =
                       err instanceof Error ? err.message : t('Failed to import brush file.');
@@ -907,12 +978,37 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 label: t('Color Balance...'),
                 onClick: () => handleOpenAdjustmentModal(undefined, 'color-balance'),
               },
+              {
+                id: 'layer-adj-brightness-contrast',
+                label: t('Brightness/Contrast...'),
+                onClick: () => handleOpenAdjustmentModal(undefined, 'brightness-contrast'),
+              },
+              {
+                id: 'layer-adj-hue-saturation',
+                label: t('Hue/Saturation...'),
+                onClick: () => handleOpenAdjustmentModal(undefined, 'hue-saturation'),
+              },
+              {
+                id: 'layer-adj-posterize',
+                label: t('Posterize...'),
+                onClick: () => handleOpenAdjustmentModal(undefined, 'posterize'),
+              },
+              {
+                id: 'layer-adj-invert',
+                label: t('Invert...'),
+                onClick: () => handleOpenAdjustmentModal(undefined, 'invert'),
+              },
+              {
+                id: 'layer-adj-threshold',
+                label: t('Threshold...'),
+                onClick: () => handleOpenAdjustmentModal(undefined, 'threshold'),
+              },
             ],
           },
           {
             id: 'layer-mask-submenu',
             label: t('Layer Mask'),
-            disabled: !hasOpenDocument || !activeLayer || activeLayer.type === 'folder',
+            disabled: !hasOpenDocument || !activeLayer,
             submenu: [
               {
                 id: 'layer-mask-add',
@@ -923,11 +1019,44 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 onClick: () => addLayerMask(activeLayerId),
               },
               {
+                id: 'layer-mask-from-below',
+                label: t('Mask from Layer Below'),
+                disabled:
+                  !addLayerMaskFromLayer ||
+                  !layerBelowActive ||
+                  Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
+                onClick: () => {
+                  if (layerBelowActive && addLayerMaskFromLayer) {
+                    addLayerMaskFromLayer(activeLayerId, layerBelowActive.id);
+                  }
+                },
+              },
+              ...(selection
+                ? [
+                    {
+                      id: 'layer-mask-from-selection',
+                      label: t('Mask from Selection'),
+                      disabled:
+                        !addLayerMaskFromSelection ||
+                        Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
+                      onClick: () => addLayerMaskFromSelection?.(activeLayerId),
+                    },
+                  ]
+                : []),
+              {
+                id: 'layer-mask-apply',
+                label: t('Apply Mask'),
+                disabled:
+                  !Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas) ||
+                  activeLayer?.type !== 'raster',
+                onClick: () => removeLayerMask(activeLayerId, true),
+              },
+              {
                 id: 'layer-mask-delete',
                 label: t('Delete Layer Mask'),
                 danger: true,
                 disabled: !Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
-                onClick: () => removeLayerMask(activeLayerId),
+                onClick: () => removeLayerMask(activeLayerId, false),
               },
               {
                 id: 'layer-mask-toggle',
@@ -981,6 +1110,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             onClick: handleMergeDown,
           },
           {
+            id: 'layer-light-table',
+            label: t('Pin to Light Table'),
+            disabled: !hasOpenDocument || !activeLayer,
+            onClick: () => openDocId && activeLayer && setLightPin(openDocId, activeLayer.id),
+          },
+          {
             id: 'layer-merge-visible-new',
             label: t('Merge Visible to New Layer'),
             shortcut: sc('layer.mergeVisibleToNew'),
@@ -997,6 +1132,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               activeLayer.locked ||
               !handleMergeFolder,
             onClick: () => activeLayer && handleMergeFolder?.(activeLayer.id),
+          },
+          {
+            id: 'layer-find-gaps',
+            label: t('Find gaps in lines'),
+            disabled: !hasOpenDocument,
+            onClick: () => void findGapsOnActiveLayer(),
           },
           { id: 'layer-div-effects', label: '', divider: true },
           {
@@ -1543,6 +1684,26 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             },
           },
           {
+            id: 'view-sharp-pixels',
+            label: t('Sharp pixels'),
+            checked: sharpPixels,
+            disabled: !hasOpenDocument,
+            onClick: toggleSharpPixels,
+          },
+          {
+            id: 'view-green-backing',
+            label: t('Green backing'),
+            checked: greenBacking,
+            disabled: !hasOpenDocument,
+            onClick: toggleGreenBacking,
+          },
+          {
+            id: 'view-remove-comparison',
+            label: t('Remove comparison'),
+            disabled: !hasComparison,
+            onClick: () => removeCompareGuide(),
+          },
+          {
             id: 'view-navigator-preview-mode',
             label: t('Navigator Preview Mode'),
             disabled: !hasOpenDocument,
@@ -1815,7 +1976,26 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                   }
                 },
               },
+              {
+                id: 'anim-make-independent',
+                label: t('Make Independent'),
+                disabled: !celInsertAvail?.canMakeIndependent,
+                onClick: () => {
+                  if (activeAnimationTimeline) {
+                    handleAnimationCelAction?.(
+                      'make-independent',
+                      activeAnimationTimeline.currentFrame
+                    );
+                  }
+                },
+              },
             ],
+          },
+          {
+            id: 'anim-assign-layers',
+            label: t('Assign Layers to Frames...'),
+            disabled: !hasOpenDocument || !handleOpenAssignLayersModal,
+            onClick: () => handleOpenAssignLayersModal?.(),
           },
           {
             id: 'anim-toggle-onion',
@@ -1834,6 +2014,18 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 });
               }
             },
+          },
+          {
+            id: 'anim-add-motion-marks',
+            label: t('Add motion marks'),
+            disabled: !hasOpenDocument,
+            onClick: () => startMotionMarks('arcs'),
+          },
+          {
+            id: 'anim-remove-motion-marks',
+            label: t('Remove motion marks'),
+            disabled: !hasMotionPlan,
+            onClick: () => clearMotionPlan(),
           },
         ],
       },
@@ -2063,6 +2255,9 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       activePreset,
       activeSavedWorkspaceId,
       addLayerMask,
+      addLayerMaskFromLayer,
+      addLayerMaskFromSelection,
+      layerBelowActive,
       canvasGrid,
       sc,
       handlePromptSelectionAmount,
@@ -2084,6 +2279,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       flipY,
       handleAddAnimationCel,
       handleAnimationCelAction,
+      handleOpenAssignLayersModal,
       handleAddDefaultFrameFolder,
       handleAddLayer,
       handleApplyReverseGradient,
@@ -2163,6 +2359,10 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleMaskLinked,
       toggleTone,
       valueCheckEnabled,
+      sharpPixels,
+      greenBacking,
+      hasMotionPlan,
+      hasComparison,
       visiblePanels,
       workspaceLocks,
       zoomIn,

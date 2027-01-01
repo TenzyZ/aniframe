@@ -33,6 +33,7 @@ vi.mock('../../utils/collabEditGuard', () => ({ guardCollabEdit: () => true }));
 vi.mock('../../services/toneTextureLibrary', () => ({ ensureToneTextureRegistered: vi.fn() }));
 
 import { useLayerClipboard } from '../layerManager/useLayerClipboard';
+import { computeMergeFolderLayers } from '../layerManager/layerTreeOps';
 import { useLayerDocumentOps } from '../layerManager/useLayerDocumentOps';
 
 const ink = { id: 'ink', name: 'Ink', type: 'raster', visible: true, opacity: 1, blendMode: 'normal', locked: false, parentId: null } as LayerItem;
@@ -129,6 +130,21 @@ describe('layers added by the artist', () => {
     expect(options.replacements).toMatchObject([{ layerId: id, x: 0, y: 0, width: 2, height: 2 }]);
     expect(native.addNativeLayer).not.toHaveBeenCalled();
     expect(native.ingestNativeDirtyRect).not.toHaveBeenCalled();
+    expect(native.importNativeImageLayer).not.toHaveBeenCalled();
+    expect(layers[0].isPicture).toBeUndefined();
+  });
+
+  it('marks imported image files as pictures and preserves isPicture on copy/paste', async () => {
+    const { hooks, layersRef } = clipboard([ink]);
+    const file = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' });
+    const imported = await hooks.importImageFileAsLayer(file);
+    const pic = layersRef.current.find((l) => l.id === imported.id);
+    expect(pic?.isPicture).toBe(true);
+
+    hooks.copyLayer(imported.id);
+    const pasted = await hooks.pasteLayer();
+    const copy = layersRef.current.find((l) => l.id === pasted.layerId);
+    expect(copy?.isPicture).toBe(true);
   });
 
   it('pastes a copied vector layer as a vector layer with its strokes', async () => {
@@ -164,5 +180,28 @@ describe('merging down around vector layers', () => {
     const { hooks } = ops();
     expect(hooks.mergeDown('lines')).toEqual({ targetId: 'paint', removedId: 'lines' });
     expect(native.mergeNativeDown).toHaveBeenCalledWith('doc-1', 'lines');
+  });
+
+  it('propagates isPicture when merging a picture layer down or merging a folder with a picture', () => {
+    const pic = { ...ink, id: 'pic', isPicture: true } as LayerItem;
+    const layersRef = { current: [pic, paint] };
+    const hooks = useLayerDocumentOps({
+      activeSessionIdRef: { current: 'doc-1' }, layersSessionIdRef: { current: 'doc-1' }, layersRef,
+      activeLayerIdRef: { current: 'pic' }, setLayers: vi.fn(), setActiveLayerId: vi.fn(), setSelectedLayerIds: vi.fn(),
+    } as never, {} as never);
+    expect(hooks.mergeDown('pic')).toEqual({ targetId: 'paint', removedId: 'pic' });
+    expect(layersRef.current).toHaveLength(1);
+    expect(layersRef.current[0].isPicture).toBe(true);
+
+    const folder = { ...ink, id: 'f1', type: 'folder', blendMode: 'pass-through' } as LayerItem;
+    const nested = { ...ink, id: 'f2', type: 'folder', blendMode: 'pass-through', parentId: 'f1' } as LayerItem;
+    const childPic = { ...ink, id: 'p1', parentId: 'f2', isPicture: true } as LayerItem;
+    const mergedPic = computeMergeFolderLayers([folder, nested, childPic, paint], 'f1', 'merged-1');
+    expect(mergedPic?.mergedLayer.isPicture).toBe(true);
+
+    const cleanFolder = { ...ink, id: 'f3', type: 'folder', blendMode: 'pass-through' } as LayerItem;
+    const childDrawn = { ...ink, id: 'd1', parentId: 'f3' } as LayerItem;
+    const mergedClean = computeMergeFolderLayers([cleanFolder, childDrawn, paint], 'f3', 'merged-2');
+    expect(mergedClean?.mergedLayer.isPicture).toBeUndefined();
   });
 });

@@ -1,3 +1,4 @@
+import { CURSOR_IDS, type CursorId } from '../../services/mcp/batchTransaction';
 import type { CursorBatch } from '../../services/mcp/mcpSession';
 
 type Point = { x: number; y: number };
@@ -93,6 +94,7 @@ export function createCursorPlayback(
         cancel();
         visibleRequest = undefined;
         if (queue.length) play();
+        else move(undefined);
       }
       return;
     }
@@ -108,5 +110,71 @@ export function createCursorPlayback(
     }
   }
 
-  return { clear, push };
+  const isPlaying = () => Boolean(current) || queue.length > 0;
+
+  /** Puts the pointer where live ink is now, in place of any replay. */
+  function set(requestId: string, point: Point) {
+    cancel();
+    queue.length = 0;
+    visibleRequest = requestId;
+    move(point);
+  }
+
+  return { clear, push, set, isPlaying };
+}
+
+/** One independent playback per cursor 1..4 so concurrent calls and batch steps move together. */
+export function createMultiCursorPlayback(
+  move: (cursor: CursorId, point: Point | undefined, cancelled: boolean) => void,
+  reduced: () => boolean,
+  isInFlight: (cursor: CursorId) => boolean = () => false
+) {
+  const lastRequest: Partial<Record<CursorId, string>> = {};
+  const players = {} as Record<CursorId, ReturnType<typeof createCursorPlayback>>;
+  let cancelling: CursorId | null = null;
+  for (const id of CURSOR_IDS) {
+    players[id] = createCursorPlayback(
+      (point) => move(id, point, point === undefined && cancelling === id),
+      reduced
+    );
+  }
+
+  function push(batch: CursorBatch) {
+    const id = batch.cursor;
+    if (!batch.steps.length) {
+      cancelling = id;
+      players[id].push(batch);
+      cancelling = null;
+      return;
+    }
+    for (const other of CURSOR_IDS) {
+      if (other === id) continue;
+      if (!players[other].isPlaying() && !isInFlight(other) && lastRequest[other] && lastRequest[other] !== batch.requestId) {
+        lastRequest[other] = undefined;
+        players[other].clear();
+      }
+    }
+    lastRequest[id] = batch.requestId;
+    players[id].push(batch);
+  }
+
+  /** Live ink has one nib: the pointers left over from earlier calls go. */
+  function set(id: CursorId, requestId: string, point: Point) {
+    for (const other of CURSOR_IDS) {
+      if (other === id || players[other].isPlaying() || isInFlight(other) || !lastRequest[other]) continue;
+      lastRequest[other] = undefined;
+      players[other].clear();
+    }
+    lastRequest[id] = requestId;
+    players[id].set(requestId, point);
+  }
+
+  function clear() {
+    for (const id of CURSOR_IDS) {
+      lastRequest[id] = undefined;
+      players[id].clear();
+    }
+  }
+
+  return { push, set, clear };
 }

@@ -6,8 +6,8 @@
 
 use crate::brush::procedural_tips::{cached_builtin_paper_mip_pyramid_r8, canonical_paper_id};
 use crate::compositor::lut::{
-    build_adjustment_lut_rgba8, evaluate_color_balance_pixel, parse_adjustment_data,
-    ParsedAdjustment,
+    build_adjustment_lut_rgba8, evaluate_color_balance_pixel, evaluate_hue_saturation_pixel,
+    evaluate_threshold_pixel, parse_adjustment_data, ParsedAdjustment,
 };
 use crate::document::{
     BlendMode, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta, LayerType,
@@ -923,6 +923,14 @@ pub enum CompiledAdjustment {
         highlights: [f32; 3],
         preserve_luminosity: bool,
     },
+    HueSaturation {
+        hue: f32,
+        saturation: f32,
+        lightness: f32,
+    },
+    Threshold {
+        threshold: u8,
+    },
 }
 
 impl CompiledAdjustment {
@@ -941,6 +949,16 @@ impl CompiledAdjustment {
                 highlights,
                 preserve_luminosity,
             }),
+            ParsedAdjustment::HueSaturation {
+                hue,
+                saturation,
+                lightness,
+            } => Some(Self::HueSaturation {
+                hue,
+                saturation,
+                lightness,
+            }),
+            ParsedAdjustment::Threshold { threshold } => Some(Self::Threshold { threshold }),
             other => {
                 let (mode, lut) = build_adjustment_lut_rgba8(&other);
                 if mode == 1 {
@@ -1008,6 +1026,12 @@ impl CompiledAdjustment {
                     *highlights,
                     *preserve_luminosity,
                 ),
+                Self::HueSaturation {
+                    hue,
+                    saturation,
+                    lightness,
+                } => evaluate_hue_saturation_pixel(r, g, b, *hue, *saturation, *lightness),
+                Self::Threshold { threshold } => evaluate_threshold_pixel(r, g, b, *threshold),
             };
 
             let (tr, tg, tb) = if is_normal {

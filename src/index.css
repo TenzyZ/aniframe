@@ -76,24 +76,24 @@
   --ui-border-subtle: rgba(255, 255, 255, 0.051);
   --ui-border-default: rgba(255, 255, 255, 0.091);
   --ui-border-strong: rgba(255, 255, 255, 0.166);
-  --ui-border-focus: rgba(246, 210, 95, 0.58);
+  --ui-border-focus: rgba(246, 210, 95, 0.85);
 
   --ui-text-primary: #e4e5e7;
-  --ui-text-secondary: #b8b9ba;
-  --ui-text-muted: #abacae;
+  --ui-text-secondary: #cacccd;
+  --ui-text-muted: #bec0c2;
   --ui-text-disabled: #7b7d7e;
   --ui-icon-default: #c9cbcc;
-  --ui-icon-muted: #939596;
+  --ui-icon-muted: #9d9fa1;
 
   --ui-accent: #f6d25f;
   --ui-accent-rgb: 246, 210, 95;
   --ui-accent-contrast: #161616;
   --ui-accent-subtle: rgba(246, 210, 95, 0.14);
   --ui-accent-hover: rgba(246, 210, 95, 0.22);
-  --ui-accent-border: rgba(246, 210, 95, 0.34);
-  --ui-danger: #ea6f68;
-  --ui-warning: #e1a948;
-  --ui-success: #73bb83;
+  --ui-accent-border: rgba(246, 210, 95, 0.62);
+  --ui-danger: #ffaea7;
+  --ui-warning: #f2bd5c;
+  --ui-success: #92de9f;
 
   --ui-radius-xs: 3px;
   --ui-radius-sm: 4px;
@@ -271,7 +271,7 @@ input[type="range"] {
   accent-color: var(--ui-accent);
 }
 
-input[type="range"]:focus {
+input[type="range"]:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -448,9 +448,10 @@ input[type="checkbox"] {
   box-shadow: -1.6cqw -1.3cqw #ff86a1, -3.2cqw -2.6cqw #69e7c8;
 }
 
-.app-root-container :is(button, a, input, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--ui-border-focus);
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ui-accent);
   outline-offset: -2px;
+  scroll-margin-block: 16px;
 }
 
 /* Container Chrome Modes (flat | hairline | islands) via data-chrome-style   */

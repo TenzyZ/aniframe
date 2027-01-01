@@ -25,8 +25,15 @@ function clamp01(n: number): number {
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {
+  if (e1 <= e0) return x >= e0 ? 1 : 0;
   const t = clamp01((x - e0) / (e1 - e0));
   return t * t * (3 - 2 * t);
+}
+
+function linearToExactSrgb255(lin: number): number {
+  const c = clamp01(lin);
+  const s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.max(0, Math.min(255, Math.round(clamp01(s) * 255)));
 }
 
 function toLinear(c255: number): number {
@@ -312,15 +319,30 @@ export const Studio3DLightSpherePad: React.FC<Studio3DLightSpherePadProps> = Rea
             }
           }
 
-          let rOut = toSrgb255(outR * exposure, contrast);
-          let gOut = toSrgb255(outG * exposure, contrast);
-          let bOut = toSrgb255(outB * exposure, contrast);
+          let rOut: number;
+          let gOut: number;
+          let bOut: number;
+          if (material.celEnabled && material.exactColors) {
+            rOut = linearToExactSrgb255(outR);
+            gOut = linearToExactSrgb255(outG);
+            bOut = linearToExactSrgb255(outB);
+            if (lighting.grading.bwMode) {
+              const luma = Math.max(0, Math.min(255, Math.round(rOut * 0.2126 + gOut * 0.7152 + bOut * 0.0722)));
+              rOut = luma;
+              gOut = luma;
+              bOut = luma;
+            }
+          } else {
+            rOut = toSrgb255(outR * exposure, contrast);
+            gOut = toSrgb255(outG * exposure, contrast);
+            bOut = toSrgb255(outB * exposure, contrast);
 
-          if (Math.abs(sat - 1) > 0.01) {
-            const luma = rOut * 0.2126 + gOut * 0.7152 + bOut * 0.0722;
-            rOut = Math.max(0, Math.min(255, Math.round(luma + (rOut - luma) * sat)));
-            gOut = Math.max(0, Math.min(255, Math.round(luma + (gOut - luma) * sat)));
-            bOut = Math.max(0, Math.min(255, Math.round(luma + (bOut - luma) * sat)));
+            if (Math.abs(sat - 1) > 0.01) {
+              const luma = rOut * 0.2126 + gOut * 0.7152 + bOut * 0.0722;
+              rOut = Math.max(0, Math.min(255, Math.round(luma + (rOut - luma) * sat)));
+              gOut = Math.max(0, Math.min(255, Math.round(luma + (gOut - luma) * sat)));
+              bOut = Math.max(0, Math.min(255, Math.round(luma + (bOut - luma) * sat)));
+            }
           }
 
           const edgeAlpha = d2 > 0.945 ? clamp01((1 - d2) / 0.055) : 1;

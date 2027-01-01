@@ -97,8 +97,20 @@ export interface FilesAdapter {
    * opens as a new copy. `beforeOpen` is asked once the file is read, right before the tab opens.
    */
   openDocument(target: { id: string } | { file: string }, beforeOpen?: () => Promise<void>): Promise<string>;
-  saveCopy(docId: string, format: 'ink' | 'psd', name?: string): Promise<{ path: string; bytes: number }>;
+  saveCopy(
+    docId: string,
+    format: 'ink' | 'psd',
+    name?: string,
+    options?: { flattened?: boolean }
+  ): Promise<{
+    path: string;
+    bytes: number;
+    flattened?: boolean;
+    unsupported?: Array<{ layer: string; property: string; label: string }>;
+  }>;
   readImage(path: string): Promise<Uint8Array>;
+  /** An MP4, WebM or MOV file of at most 256 MB. */
+  readVideo(path: string): Promise<Uint8Array>;
   importImage(
     docId: string,
     request: ImageImportRequest
@@ -213,15 +225,37 @@ export const filesTools: McpTool[] = [
     name: 'document_save',
     title: 'Save a copy',
     description:
-      "Save a copy of the current document as a new project in Documents/Aniframe: .ink, or layered .psd for other apps. The artist's own file is not changed and the tab stays as it is.",
-    schema: objectSchema({ format: { type: 'string', enum: ['ink', 'psd'], description: 'Defaults to ink.' }, name: fileName }),
+      "Save a copy of the current document in Documents/Aniframe (.ink or layered .psd). For .psd, reports any unsupported properties and can add a hidden top flattened layer.",
+    schema: objectSchema({
+      format: { type: 'string', enum: ['ink', 'psd'], description: 'Defaults to ink.' },
+      name: fileName,
+      flattened: {
+        type: 'boolean',
+        description: 'psd only: add a hidden top "Flattened look" layer with the whole visible picture. Defaults to false.',
+      },
+    }),
     kind: 'editor',
     linkOnly: true,
     async run({ args, adapter, ctx }) {
       const format = (args.format as 'ink' | 'psd' | undefined) ?? 'ink';
-      const saved = await adapter.groups.files.saveCopy(ctx.docId, format, checkFileName(args.name));
+      const flattened = Boolean(args.flattened);
+      if (format !== 'psd' && flattened) {
+        throw new ToolError('flattened only applies to psd. Nothing was saved.');
+      }
+      const saved = await adapter.groups.files.saveCopy(ctx.docId, format, checkFileName(args.name), {
+        flattened,
+      });
+      const notes: string[] = [];
+      if (saved.flattened) {
+        notes.push('Included a hidden top "Flattened look" layer.');
+      }
+      if (saved.unsupported && saved.unsupported.length > 0) {
+        const listed = saved.unsupported.map((u) => `"${u.layer}" (${u.label})`).join(', ');
+        notes.push(`PSD does not keep: ${listed}.`);
+      }
+      const suffix = notes.length > 0 ? ` ${notes.join(' ')}` : '';
       return textResult(
-        `Saved a copy to ${saved.path} (${saved.bytes} bytes). The artist's own file was not changed; saving it stays theirs.`,
+        `Saved a copy to ${saved.path} (${saved.bytes} bytes). The artist's own file was not changed; saving it stays theirs.${suffix}`,
         { ...saved }
       );
     },
@@ -230,7 +264,7 @@ export const filesTools: McpTool[] = [
     name: 'image_import',
     title: 'Import picture',
     description:
-      'Put a picture on a new layer, for a reference, background or 3D render guide. Give path (a file on this computer; permanent connection only) or data (base64). PNG, JPEG, WebP, BMP or GIF. In an animation the layer shows in every frame.',
+      "Import a PNG, JPEG, WebP, BMP or GIF picture onto a new layer from path (permanent connection) or base64 data. Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -402,6 +436,3 @@ export const filesTools: McpTool[] = [
     },
   },
 ];
-
-export const filesGuide =
-  "FILES: These need the permanent connection, except image_import with data. document_list shows the open tabs, recent documents and projects; document_open switches to one, so you need not ask for a new canvas to continue existing work. document_save writes a copy to Documents/Aniframe as .ink or .psd; the artist's own file is never changed. image_import puts a reference picture, background or 3D render on its own layer. image_export and animation_export write PNG, JPEG, WebP, MP4, WebM, GIF or numbered PNGs there and return the full path. After a running answer, wait with export_status and do not edit until it is done.";

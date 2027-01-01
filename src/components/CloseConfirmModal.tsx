@@ -9,6 +9,7 @@ import {
   formatCanvasDisplayName,
 } from '../utils/appCloseFlow';
 import { isImeComposing, useI18n } from '../i18n';
+import { isTauriEnvironment } from '../hooks/useMultiplayer';
 
 function renderHighlightedTemplate(
   template: string,
@@ -267,6 +268,12 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                     '{name}',
                     <span className="font-semibold text-ui-primary">{currentDocName}</span>
                   )}
+                </p>
+              )}
+
+              {prompt.step !== 'confirm-quit' && isTauriEnvironment() && (
+                <p className="text-[11px] text-ui-secondary">
+                  {t('What you do not save stays under File > Recently Closed for 7 days.')}
                 </p>
               )}
             </div>

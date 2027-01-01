@@ -1,11 +1,15 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, HelpCircle, Paintbrush, Trash2, X } from 'lucide-react';
 import { uiStoreActions, useUiStore } from '../stores';
 import { isImeComposing, useI18n } from '../i18n';
+import { useDialogFocus } from './ui/useDialogFocus';
 
 export const ConfirmDialogModal: React.FC = React.memo(() => {
   const { t, td } = useI18n();
   const dialog = useUiStore((s) => s.appDialog);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocus(dialog.isOpen, dialogRef);
 
   useEffect(() => {
     if (!dialog.isOpen) return;
@@ -25,6 +29,7 @@ export const ConfirmDialogModal: React.FC = React.memo(() => {
 
   const isDanger = dialog.variant === 'danger';
   const isAlert = dialog.variant === 'alert';
+  const hasChoices = Boolean(dialog.choices && dialog.choices.length > 0);
 
   const handleCancel = () => {
     uiStoreActions.resolveAppDialog(false);
@@ -36,16 +41,20 @@ export const ConfirmDialogModal: React.FC = React.memo(() => {
 
   return (
     <div
+      ref={dialogRef}
       role={isAlert ? 'alertdialog' : 'dialog'}
       aria-modal="true"
       aria-labelledby="app-confirm-dialog-title"
+      tabIndex={-1}
       data-testid="app-confirm-dialog"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={handleCancel}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-ui-panel rounded-ui-lg shadow-ui-popover w-full max-w-[420px] overflow-hidden text-xs text-ui-primary border border-ui-default"
+        className={`bg-ui-panel rounded-ui-lg shadow-ui-popover w-full ${
+          hasChoices ? 'max-w-[520px]' : 'max-w-[420px]'
+        } overflow-hidden text-xs text-ui-primary border border-ui-default`}
       >
         {/* Title Bar */}
         <div className="h-10 px-4 flex items-center justify-between bg-ui-header border-b border-ui-subtle">
@@ -173,29 +182,51 @@ export const ConfirmDialogModal: React.FC = React.memo(() => {
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end gap-2">
-          {!isAlert && (
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
-            >
-              {td(dialog.cancelLabel)}
-            </button>
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex flex-wrap items-center justify-end gap-2">
+          {hasChoices ? (
+            dialog.choices!.map((choice, idx) => (
+              <button
+                key={choice.id}
+                type="button"
+                autoFocus={idx === 0}
+                onClick={() => uiStoreActions.resolveAppDialogChoice(choice.id)}
+                className={
+                  choice.tone === 'primary'
+                    ? 'px-3.5 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer'
+                    : choice.tone === 'danger'
+                      ? 'px-3.5 py-1.5 rounded-ui-sm bg-ui-danger/20 hover:bg-ui-danger/30 border border-ui-danger/45 text-xs font-medium text-ui-danger transition-colors cursor-pointer'
+                      : 'px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer'
+                }
+              >
+                {td(choice.label)}
+              </button>
+            ))
+          ) : (
+            <>
+              {!isAlert && (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
+                >
+                  {td(dialog.cancelLabel)}
+                </button>
+              )}
+              <button
+                type="button"
+                autoFocus={!dialog.numberInput}
+                onClick={handleConfirm}
+                className={
+                  isDanger
+                    ? 'px-3.5 py-1.5 rounded-ui-sm bg-ui-danger/20 hover:bg-ui-danger/30 border border-ui-danger/45 text-xs font-medium text-ui-danger transition-colors cursor-pointer inline-flex items-center gap-1.5'
+                    : 'px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer'
+                }
+              >
+                {isDanger && <Trash2 className="w-3.5 h-3.5" />}
+                <span>{td(dialog.confirmLabel)}</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            autoFocus={!dialog.numberInput}
-            onClick={handleConfirm}
-            className={
-              isDanger
-                ? 'px-3.5 py-1.5 rounded-ui-sm bg-ui-danger/20 hover:bg-ui-danger/30 border border-ui-danger/45 text-xs font-medium text-ui-danger transition-colors cursor-pointer inline-flex items-center gap-1.5'
-                : 'px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer'
-            }
-          >
-            {isDanger && <Trash2 className="w-3.5 h-3.5" />}
-            <span>{td(dialog.confirmLabel)}</span>
-          </button>
         </div>
       </div>
     </div>

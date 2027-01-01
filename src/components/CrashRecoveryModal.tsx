@@ -18,6 +18,8 @@ interface CrashRecoveryModalProps {
   onDiscard: (session: CrashedSessionInfo) => Promise<void>;
   onDiscardAll: (sessions: CrashedSessionInfo[]) => Promise<void>;
   onClose?: () => void;
+  /** `closed` lists the unsaved canvases the artist closed, not crashed sessions. */
+  variant?: 'crash' | 'closed';
 }
 
 interface ParsedSessionManifest {
@@ -45,7 +47,9 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
   onDiscard,
   onDiscardAll,
   onClose,
+  variant = 'crash',
 }) => {
+  const closed = variant === 'closed';
   const { t, td, formatDateTime } = useI18n();
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
@@ -140,11 +144,11 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               id="crash-recovery-title"
               className="text-xs font-medium text-ui-primary truncate"
             >
-              {t('Restore Unsaved Session')}
+              {closed ? t('Recently Closed') : t('Restore Unsaved Session')}
             </h2>
             <span className="inline-flex items-center gap-1.5 font-ui-mono text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-panel border border-ui-subtle text-ui-secondary shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-ui-accent" />
-              {t('WAL Protected')}
+              {closed ? t('Kept for 7 days') : t('WAL Protected')}
             </span>
           </div>
 
@@ -207,7 +211,9 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
         {/* Modal Main Content */}
         <div className="p-5 space-y-4 bg-ui-panel">
           <p className="text-[11px] text-ui-muted leading-relaxed">
-            {t('Aniframe detected an unexpected shutdown. Your progress can be restored from the recovery journal below.')}
+            {closed
+              ? t('Unsaved canvases you close are kept for 7 days, then deleted.')
+              : t('Aniframe detected an unexpected shutdown. Your progress can be restored from the recovery journal below.')}
           </p>
 
           {/* Document Preview & Metadata Grid */}
@@ -302,13 +308,15 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               {/* Timestamp & Process Info */}
               <div className="bg-ui-header rounded-ui-sm border border-ui-subtle divide-y divide-ui-subtle text-[11px]">
                 <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-ui-muted">{t('Terminated At')}</span>
+                  <span className="text-ui-muted">{closed ? t('Closed At') : t('Terminated At')}</span>
                   <span className="text-ui-primary font-ui-mono tabular-nums">{crashDate}</span>
                 </div>
-                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-ui-muted">{t('Previous PID')}</span>
-                  <span className="text-ui-secondary font-ui-mono tabular-nums">{currentSession.pid}</span>
-                </div>
+                {!closed && (
+                  <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <span className="text-ui-muted">{t('Previous PID')}</span>
+                    <span className="text-ui-secondary font-ui-mono tabular-nums">{currentSession.pid}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -328,7 +336,7 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               ) : (
                 <Trash2 className="w-3.5 h-3.5" />
               )}
-              <span>{isDiscarding ? t('Discarding...') : t('Discard & Start Fresh')}</span>
+              <span>{isDiscarding ? t('Discarding...') : closed ? t('Discard') : t('Discard & Start Fresh')}</span>
             </button>
 
             <button
@@ -337,9 +345,11 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               onClick={handleDiscardAllClick}
               data-testid="discard-all-sessions-btn"
               title={
-                sessions.length > 1
-                  ? t('Permanently discard all {count} unsaved sessions', { count: sessions.length })
-                  : t('Permanently discard all unsaved sessions')
+                closed
+                  ? t('Permanently discard every closed canvas')
+                  : sessions.length > 1
+                    ? t('Permanently discard all {count} unsaved sessions', { count: sessions.length })
+                    : t('Permanently discard all unsaved sessions')
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-danger/15 hover:bg-ui-danger/25 border border-ui-danger/40 hover:border-ui-danger/60 text-ui-danger transition-colors disabled:opacity-50 cursor-pointer"
             >
@@ -351,9 +361,11 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               <span>
                 {isDiscardingAll
                   ? t('Discarding All...')
-                  : sessions.length > 1
-                    ? t('Discard All Sessions ({count})', { count: sessions.length })
-                    : t('Discard All Sessions')}
+                  : closed
+                    ? t('Discard All')
+                    : sessions.length > 1
+                      ? t('Discard All Sessions ({count})', { count: sessions.length })
+                      : t('Discard All Sessions')}
               </span>
             </button>
           </div>

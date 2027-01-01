@@ -21,7 +21,7 @@ import {
   AppearanceConfig,
   sanitizeAppearanceConfig,
 } from '../types/appearance';
-import { CanvasDimensions, FilterType } from '../types/editor';
+import { AdjustmentLayerType, CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/toolConfigs';
 import type { TileSnapshotEntry } from '../utils/tauriEnv';
@@ -65,6 +65,12 @@ export interface AppDialogNumberInput {
   unit?: string;
 }
 
+export interface AppDialogChoice {
+  id: string;
+  label: string;
+  tone?: 'primary' | 'secondary' | 'danger';
+}
+
 export interface AppDialogOptions {
   variant?: AppDialogVariant;
   title: string;
@@ -75,6 +81,7 @@ export interface AppDialogOptions {
   preview?: AppDialogPreview | null;
   /** Optional numeric field shown under the message (see `promptNumber`). */
   numberInput?: AppDialogNumberInput | null;
+  choices?: AppDialogChoice[] | null;
 }
 
 export interface AppDialogState {
@@ -87,6 +94,7 @@ export interface AppDialogState {
   cancelLabel: string;
   preview?: AppDialogPreview | null;
   numberInput?: AppDialogNumberInput | null;
+  choices?: AppDialogChoice[] | null;
 }
 
 export const INITIAL_APP_DIALOG_STATE: AppDialogState = {
@@ -99,6 +107,7 @@ export const INITIAL_APP_DIALOG_STATE: AppDialogState = {
   cancelLabel: 'Cancel',
   preview: null,
   numberInput: null,
+  choices: null,
 };
 
 export interface FilterModalState {
@@ -124,7 +133,7 @@ export interface TonalModalState {
 export interface AdjustmentModalState {
   isOpen: boolean;
   layerId?: string;
-  initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance';
+  initialType?: AdjustmentLayerType;
 }
 
 export interface LayerStylesModalState {
@@ -180,6 +189,8 @@ export interface UiStoreState {
   isBrushStudioModalOpen: boolean;
   brushStudioInitialTab: string | null;
   isRecoveryModalOpen: boolean;
+  /** What the recovery dialog lists: sessions a crash left, or unsaved canvases that were closed. */
+  recoveryModalKind: 'crash' | 'closed';
   crashedSessions: CrashedSessionInfo[];
   tonalModalState: TonalModalState;
   filterModalState: FilterModalState;
@@ -256,6 +267,7 @@ const createInitialUiState = (): UiStoreState => {
     isBrushStudioModalOpen: false,
     brushStudioInitialTab: null,
     isRecoveryModalOpen: false,
+    recoveryModalKind: 'crash',
     crashedSessions: [],
     tonalModalState: { ...DEFAULT_TONAL_MODAL_STATE },
     filterModalState: { ...INITIAL_FILTER_MODAL_STATE },
@@ -276,6 +288,7 @@ export const useUiStore = createStore<UiStoreState>(createInitialUiState, import
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let lastResolvedDialogNumber: number | null = null;
 let pendingDialogResolve: ((confirmed: boolean) => void) | null = null;
+let pendingChoiceResolve: ((choiceId: string | null) => void) | null = null;
 
 export const uiStoreActions = {
   setAppView(appView: 'home' | 'workspace'): void {
@@ -617,9 +630,10 @@ export const uiStoreActions = {
     });
   },
 
-  setRecoveryModal(open: boolean, sessions?: CrashedSessionInfo[]): void {
+  setRecoveryModal(open: boolean, sessions?: CrashedSessionInfo[], kind: 'crash' | 'closed' = 'crash'): void {
     useUiStore.setState((prev) => ({
       isRecoveryModalOpen: open,
+      recoveryModalKind: sessions ? kind : prev.recoveryModalKind,
       crashedSessions: sessions ?? prev.crashedSessions,
     }));
   },
@@ -676,6 +690,11 @@ export const uiStoreActions = {
       pendingDialogResolve = null;
       prevResolve(false);
     }
+    if (pendingChoiceResolve) {
+      const prevChoice = pendingChoiceResolve;
+      pendingChoiceResolve = null;
+      prevChoice(null);
+    }
     const variant: AppDialogVariant = options.variant ?? 'confirm';
     return new Promise<boolean>((resolve) => {
       pendingDialogResolve = resolve;
@@ -690,6 +709,42 @@ export const uiStoreActions = {
           cancelLabel: options.cancelLabel ?? t('Cancel'),
           preview: options.preview ?? null,
           numberInput: options.numberInput ?? null,
+          choices: null,
+        },
+      });
+    });
+  },
+
+  chooseDialog(
+    options: Omit<AppDialogOptions, 'confirmLabel' | 'cancelLabel' | 'numberInput' | 'choices'> & {
+      choices: AppDialogChoice[];
+    }
+  ): Promise<string | null> {
+    if (pendingDialogResolve) {
+      const prevResolve = pendingDialogResolve;
+      pendingDialogResolve = null;
+      prevResolve(false);
+    }
+    if (pendingChoiceResolve) {
+      const prevChoice = pendingChoiceResolve;
+      pendingChoiceResolve = null;
+      prevChoice(null);
+    }
+    const variant: AppDialogVariant = options.variant ?? 'alert';
+    return new Promise<string | null>((resolve) => {
+      pendingChoiceResolve = resolve;
+      useUiStore.setState({
+        appDialog: {
+          isOpen: true,
+          variant,
+          title: options.title,
+          message: options.message,
+          detail: options.detail,
+          confirmLabel: t('OK'),
+          cancelLabel: t('Cancel'),
+          preview: options.preview ?? null,
+          numberInput: null,
+          choices: options.choices,
         },
       });
     });
@@ -737,9 +792,22 @@ export const uiStoreActions = {
   resolveAppDialog(confirmed: boolean): void {
     const resolver = pendingDialogResolve;
     pendingDialogResolve = null;
+    const choiceResolver = pendingChoiceResolve;
+    pendingChoiceResolve = null;
     lastResolvedDialogNumber = useUiStore.getState().appDialog.numberInput?.value ?? null;
     useUiStore.setState({ appDialog: { ...INITIAL_APP_DIALOG_STATE } });
     resolver?.(confirmed);
+    choiceResolver?.(null);
+  },
+
+  resolveAppDialogChoice(choiceId: string | null): void {
+    const resolver = pendingChoiceResolve;
+    pendingChoiceResolve = null;
+    const boolResolver = pendingDialogResolve;
+    pendingDialogResolve = null;
+    useUiStore.setState({ appDialog: { ...INITIAL_APP_DIALOG_STATE } });
+    resolver?.(choiceId);
+    boolResolver?.(choiceId !== null);
   },
 
   setIsDrawing(active: boolean): void {

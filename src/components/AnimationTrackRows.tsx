@@ -31,7 +31,8 @@ export function createPlayheadStore(initial: number): PlayheadStore {
 }
 
 function useUnderPlayhead(playhead: PlayheadStore, start: number, duration: number): boolean {
-  return useSyncExternalStore(playhead.subscribe, () => playhead.get() >= start && playhead.get() < start + duration);
+  const getSnapshot = () => playhead.get() >= start && playhead.get() < start + duration;
+  return useSyncExternalStore(playhead.subscribe, getSnapshot, getSnapshot);
 }
 
 // Lines and dots as a background: at 480 frames, one element a frame would be most of the page.
@@ -57,7 +58,7 @@ export const FrameGrid = memo(function FrameGrid({ totalFrames }: { totalFrames:
 });
 
 export function CurrentFrameCell({ playhead, totalFrames }: { playhead: PlayheadStore; totalFrames: number }) {
-  const frame = useSyncExternalStore(playhead.subscribe, playhead.get);
+  const frame = useSyncExternalStore(playhead.subscribe, playhead.get, playhead.get);
   return (
     <div
       aria-hidden="true"
@@ -85,6 +86,20 @@ export const RulerCells = memo(function RulerCells({ totalFrames, fps }: { total
   );
 });
 
+export type CelThumbSize = 'small' | 'medium' | 'large';
+
+export const CEL_THUMB_ROW_HEIGHT: Record<CelThumbSize, string> = {
+  small: 'h-10',
+  medium: 'h-14',
+  large: 'h-20',
+};
+
+const CEL_THUMB_MAX_WIDTH: Record<CelThumbSize, string> = {
+  small: 'max-w-[36px]',
+  medium: 'max-w-[58px]',
+  large: 'max-w-[84px]',
+};
+
 export interface CelBlockHandlers {
   onBodyPointerDown(event: React.PointerEvent<HTMLDivElement>, span: AnimationCelSpan): void;
   onContextMenu(event: React.MouseEvent, span: AnimationCelSpan): void;
@@ -101,12 +116,15 @@ interface CelBlockProps {
   isDragSelectMode: boolean;
   /** How many cels are selected together with this one; 0 when its edge resizes it alone. */
   batchSize: number;
+  /** Number of exposures sharing this drawing on the track (>1 when reused). */
+  exposureCount?: number;
+  thumbSize?: CelThumbSize;
   handlers: CelBlockHandlers;
 }
 
 /** A drawing on the active track: drag to rearrange, drag its right edge to hold it longer. */
 export const CelBlock = memo(function CelBlock({
-  span, layer, totalFrames, playhead, isSelected, isBeingDragged, isDragSelectMode, batchSize, handlers,
+  span, layer, totalFrames, playhead, isSelected, isBeingDragged, isDragSelectMode, batchSize, exposureCount = 1, thumbSize = 'medium', handlers,
 }: CelBlockProps) {
   const { t } = useI18n();
   const isCurrent = useUnderPlayhead(playhead, span.startFrame, span.duration);
@@ -114,7 +132,7 @@ export const CelBlock = memo(function CelBlock({
   const startNum = span.startFrame + 1;
   const endNum = span.startFrame + span.duration;
   const frameRangeLabel = span.duration > 1 ? `F${startNum}–F${endNum}` : `F${startNum}`;
-  const tooltip =
+  const baseTooltip =
     span.duration > 1
       ? t('{name} · {range} ({count} frames) — Drag to rearrange, drag right edge to adjust frame count', {
           name: layerName,
@@ -125,6 +143,9 @@ export const CelBlock = memo(function CelBlock({
           name: layerName,
           range: frameRangeLabel,
         });
+  const tooltip = exposureCount > 1
+    ? `${baseTooltip} · ${t('Reused ({count} exposures)', { count: exposureCount })}`
+    : baseTooltip;
   const thumbnail = layer?.thumbnailUrl;
 
   return (
@@ -167,7 +188,7 @@ export const CelBlock = memo(function CelBlock({
             draggable={false}
             data-testid={`animation-cel-thumb-${span.startFrame}`}
             className={`relative z-[1] h-full min-w-0 object-contain bg-white rounded-[1px] pointer-events-none ${
-              span.duration >= 2 ? 'max-w-[58px] shrink' : 'flex-1'
+              span.duration >= 2 ? `${CEL_THUMB_MAX_WIDTH[thumbSize]} shrink` : 'flex-1'
             }`}
           />
         )}
@@ -180,7 +201,7 @@ export const CelBlock = memo(function CelBlock({
               data-testid={`animation-cel-frame-count-${span.startFrame}`}
               className="relative z-[1] shrink-0 mr-1 tabular-nums text-[11px] leading-none"
             >
-              {span.duration}f
+              {exposureCount > 1 ? `×${exposureCount} · ${span.duration}f` : `${span.duration}f`}
             </span>
           </>
         ) : (
@@ -228,7 +249,7 @@ function CompactBlock({ span, layer, totalFrames, playhead }: {
       className="absolute top-0.5 bottom-0.5 px-0.5"
     >
       <div
-        className={`relative h-full overflow-hidden rounded-ui-xs border px-1 text-[10px] leading-4 truncate ${
+        className={`relative h-full overflow-hidden rounded-ui-xs border px-1 text-[11px] leading-4 truncate ${
           isCurrent
             ? 'bg-ui-accent-subtle border-ui-accent text-ui-primary'
             : 'bg-ui-control border-ui-default text-ui-secondary'
@@ -294,7 +315,7 @@ export interface TrackNameHandlers {
 
 /** The name of a track beside its row, with rename, hide and delete. */
 export const TrackName = memo(function TrackName({
-  trackId, name, draft, active, tall, hidden, canDelete, handlers,
+  trackId, name, draft, active, tall, thumbSize = 'medium', hidden, canDelete, handlers,
 }: {
   trackId: string;
   name: string;
@@ -302,15 +323,16 @@ export const TrackName = memo(function TrackName({
   draft: string | null;
   active: boolean;
   tall: boolean;
+  thumbSize?: CelThumbSize;
   hidden: boolean;
   canDelete: boolean;
   handlers: TrackNameHandlers;
 }) {
   const { t } = useI18n();
-  const button = 'p-0.5 shrink-0 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer disabled:opacity-30 disabled:cursor-default';
+  const button = 'w-6 h-6 flex items-center justify-center shrink-0 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer disabled:opacity-30 disabled:cursor-default';
   return (
     <div
-      className={`flex items-center gap-0.5 px-1 shrink-0 border-t border-ui-subtle ${tall ? 'h-14' : 'h-7'} ${
+      className={`flex items-center gap-0.5 px-1 shrink-0 border-t border-ui-subtle ${tall ? CEL_THUMB_ROW_HEIGHT[thumbSize] : 'h-7'} ${
         active ? 'bg-ui-accent-subtle' : ''
       }`}
     >

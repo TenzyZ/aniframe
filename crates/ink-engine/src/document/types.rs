@@ -376,6 +376,8 @@ pub struct LayerNodeMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_reference: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_picture: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_label: Option<LayerColorLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
@@ -496,6 +498,7 @@ impl LayerNodeMeta {
             parent_id: None,
             thumbnail_url: Some(String::new()),
             is_reference: None,
+            is_picture: None,
             color_label: None,
             background_color: None,
             is_tone_layer: None,
@@ -623,6 +626,7 @@ pub struct LayerPropsPatch {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub parent_id: Option<Option<LayerId>>,
     pub is_reference: Option<bool>,
+    pub is_picture: Option<bool>,
     pub color_label: Option<LayerColorLabel>,
     pub is_tone_layer: Option<bool>,
     pub tone_enabled: Option<bool>,

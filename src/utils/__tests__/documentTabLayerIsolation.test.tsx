@@ -17,6 +17,7 @@ import { createDefaultAnimationTimeline, insertCelAtPlayhead } from '../animatio
 import { parseCanvasOptions } from '../../services/mcp/mcpCatalog';
 import { createDefaultStraightRuler } from '../straightRulerMath';
 import { globalTimelapseManager } from '../timelapseEngine';
+import { recoveryService } from '../../services/recoveryService';
 
 const mockOpenFile = vi.fn();
 const mockSaveRecentDocument = vi.fn().mockResolvedValue(undefined);
@@ -715,6 +716,52 @@ describe('Document tab layer isolation across CLIP/PSD open, switch, and close',
     expect(useDocumentStore.getState().activeDocumentId).toBe(defaultDocId);
     expect(layerMgrApi!.layers.map((l) => l.name)).toEqual(['Default Ink', 'Layer 1', 'Background']);
     expect(nativeCallOrder).toEqual([`switch:${defaultDocId}`, `close:${psdDocId}`]);
+  });
+
+  it('keeps a dirty tab open and editable when its recovery copy fails, and closes it on retry', async () => {
+    mountAppHarness();
+    createDefaultCanvas();
+    createDefaultCanvas();
+    const docId = useDocumentStore.getState().activeDocumentId!;
+    act(() => documentStoreActions.markDocumentDirty(docId, true));
+    mockIsNativeCanvasActive.mockReturnValue(true);
+    const retain = vi.spyOn(recoveryService, 'retainSession').mockRejectedValueOnce(new Error('disk full'));
+    const close = vi.spyOn(recoveryService, 'closeSession').mockResolvedValue(undefined);
+
+    await act(async () => lifecycleApi!.handleForceCloseDocument(docId));
+    expect(useDocumentStore.getState().documents).toHaveLength(2);
+    expect(useDocumentStore.getState().activeDocumentId).toBe(docId);
+    expect(mockSwitchNativeDocument).not.toHaveBeenCalled();
+    expect(mockCloseNativeDocument).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+
+    retain.mockResolvedValue(null);
+    await act(async () => lifecycleApi!.handleForceCloseDocument(docId));
+    expect(useDocumentStore.getState().documents).toHaveLength(1);
+    expect(mockCloseNativeDocument).toHaveBeenCalledWith(docId, { throwOnError: true });
+    expect(close.mock.calls).toEqual([[docId]]);
+  });
+
+  it('drops only the copy it just made when the engine refuses to close the tab', async () => {
+    mountAppHarness();
+    createDefaultCanvas();
+    createDefaultCanvas();
+    const docId = useDocumentStore.getState().activeDocumentId!;
+    act(() => documentStoreActions.markDocumentDirty(docId, true));
+    mockIsNativeCanvasActive.mockReturnValue(true);
+    let made = 0;
+    vi.spyOn(recoveryService, 'retainSession').mockImplementation(async () => `closed-${++made}-${docId}`);
+    const discard = vi.spyOn(recoveryService, 'discardCrashedSession').mockResolvedValue(undefined);
+    vi.spyOn(recoveryService, 'closeSession').mockResolvedValue(undefined);
+    mockCloseNativeDocument.mockRejectedValueOnce(new Error('Stroke barrier failed'));
+
+    await act(async () => lifecycleApi!.handleForceCloseDocument(docId));
+    expect(useDocumentStore.getState().documents).toHaveLength(2);
+    expect(discard.mock.calls).toEqual([[`closed-1-${docId}`]]);
+
+    await act(async () => lifecycleApi!.handleForceCloseDocument(docId));
+    expect(useDocumentStore.getState().documents).toHaveLength(1);
+    expect(discard).toHaveBeenCalledTimes(1);
   });
 
   it('prompts to save instead of closing immediately when clicking close on a dirty document tab', () => {

@@ -217,10 +217,10 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
               style={{ background: previewGradient }}
             />
             <div className="pointer-events-none absolute inset-x-1.5 inset-y-0 flex items-center justify-between">
-              <span className="text-[9px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] opacity-85 group-hover:opacity-100 transition-opacity">
+              <span className="text-[10px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] opacity-85 group-hover:opacity-100 transition-opacity">
                 {translatedPairLabel}
               </span>
-              <span className="text-[8.5px] font-ui-mono uppercase tracking-wider text-white/95 bg-black/50 px-1 rounded-ui-xs opacity-90 group-hover:opacity-100 transition-opacity">
+              <span className="text-[10px] font-ui-mono uppercase tracking-wider text-white/95 bg-black/50 px-1 rounded-ui-xs opacity-90 group-hover:opacity-100 transition-opacity">
                 {enabled ? t('Pigment') : t('Regular')}
               </span>
             </div>

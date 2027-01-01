@@ -251,6 +251,11 @@ export type BrushPresetId =
   | 'splayed-fan-foliage'
   | 'sumi-ink-wash-natural'
   | 'matte-casein-tempera'
+  | 'solid-graphite'
+  | 'gouache-flat'
+  | 'foliage-dab'
+  | 'cloud-soft'
+  | 'dry-brush'
   | string;
 
 export interface CspEffectorCurvePoint {
@@ -750,6 +755,8 @@ export interface AnimationTimeline {
   /** Extra tracks, each stacked above the one before it. */
   tracks?: AnimationTrack[];
   activeTrackId?: string;
+  /** Drawings removed from all frames on the main track, kept hidden until reassigned or deleted. */
+  unassignedCels?: string[];
 }
 
 export interface AnimationTrack {
@@ -757,6 +764,8 @@ export interface AnimationTrack {
   name: string;
   cels: Record<number, string>;
   hidden?: boolean;
+  /** Drawings removed from all frames on this track, kept hidden until reassigned or deleted. */
+  unassignedCels?: string[];
 }
 
 export type AnimationExportFormat = 'gif' | 'apng' | 'webm' | 'mp4' | 'png-zip';
@@ -860,12 +869,13 @@ export type FillMethod =
   | 'refer-all'
   | 'refer-active'
   | 'refer-reference'
+  | 'refer-selected'
   | 'lasso'
   | 'lasso-erase'
   | 'enclose-and-fill'
   | 'paint-unfilled';
 
-export type SmartFillReferMode = 'refer-reference' | 'refer-all' | 'active';
+export type SmartFillReferMode = 'refer-reference' | 'refer-all' | 'active' | 'refer-selected';
 export type SmartFillTargetMode = 'all-enclosed' | 'unfilled-only';
 
 export interface FillSettings {
@@ -925,11 +935,16 @@ export interface FrameSettings {
   gutterHorizontalMm?: number;
 }
 
+export type SelectionMarqueeShape = 'rect' | 'ellipse';
+export type SelectionLassoMode = 'lasso' | 'polyline';
+
 export interface WandSettings {
   tolerance: number; // 0 - 255
   contiguous: boolean;
   antiAlias: boolean;
-  referMode: 'active' | 'all' | 'reference';
+  referMode: 'active' | 'all' | 'reference' | 'selected';
+  closeGap?: number; // 0 - 20 px (same as Fill Close Gap; default 0)
+  areaScale?: number; // -20 to +20 px (same as Fill Area Scaling; default 0)
 }
 
 export interface Point2D {
@@ -1017,8 +1032,12 @@ export interface CanvasSelection {
   maskWidth?: number;
   maskHeight?: number;
   svgPath?: string;
-  /** True only during live rect/lasso drag before commit to native DX12 GPU marching ants. */
+  /** True only during live rect/ellipse/lasso/polyline draft before commit to native DX12 GPU marching ants. */
   isDraftPreview?: boolean;
+  /** Live draft shape hint used by SelectionOverlay for ellipse / polyline rubber-band rendering. */
+  draftShape?: 'rect' | 'ellipse' | 'lasso' | 'polyline';
+  /** Current pointer preview vertex while placing polyline selection points. */
+  draftHoverPoint?: { x: number; y: number } | null;
   /** Monotonic version counter mirrored from Rust SparseSelectionMask. */
   nativeVersion?: number;
   floating?: {
@@ -1306,11 +1325,45 @@ export interface ColorBalanceAdjustmentData {
   preserveLuminosity?: boolean;
 }
 
+export interface BrightnessContrastAdjustmentData {
+  type: 'brightness-contrast';
+  brightness: number; // -100 to 100
+  contrast: number;   // -100 to 100
+}
+
+export interface HueSaturationAdjustmentData {
+  type: 'hue-saturation';
+  hue: number;        // -180 to 180
+  saturation: number; // -100 to 100
+  lightness: number;  // -100 to 100
+}
+
+export interface PosterizeAdjustmentData {
+  type: 'posterize';
+  levels: number;     // 2 to 255
+}
+
+export interface InvertAdjustmentData {
+  type: 'invert';
+}
+
+export interface ThresholdAdjustmentData {
+  type: 'threshold';
+  threshold: number;  // 1 to 255
+}
+
 export type AdjustmentLayerData =
   | CurvesAdjustmentData
   | GradientMapAdjustmentData
   | LevelsAdjustmentData
-  | ColorBalanceAdjustmentData;
+  | ColorBalanceAdjustmentData
+  | BrightnessContrastAdjustmentData
+  | HueSaturationAdjustmentData
+  | PosterizeAdjustmentData
+  | InvertAdjustmentData
+  | ThresholdAdjustmentData;
+
+export type AdjustmentLayerType = AdjustmentLayerData['type'];
 
 export interface LayerStyleStroke {
   enabled: boolean;
@@ -1425,6 +1478,7 @@ export interface LayerItem {
   parentId: string | null; // null for root, or folder id
   thumbnailUrl?: string; // live layer thumbnail data URL
   isReference?: boolean; // Clip Studio Paint Reference Layer toggle
+  isPicture?: boolean; // Imported picture layer (protected from agent copying unless allowed)
   /** Organizational color tag label displayed in the Layers panel (distinct from layerColor tint effect). */
   colorLabel?: LayerColorLabel;
   /** Solid background fill color (normalized #rrggbb or 'transparent') for the Background layer. */

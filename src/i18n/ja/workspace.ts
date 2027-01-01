@@ -19,6 +19,18 @@ export const JA_WORKSPACE: TranslationDictionary = {
   'History': 'ヒストリー',
   'Quick Access': 'クイックアクセス',
   'Auto Action': 'オートアクション',
+  'Second View': 'サブビュー（第二表示）',
+  'View only': '表示のみ',
+  'Pan, zoom, rotate and flip independently. Draw on the main canvas.':
+    'パン・ズーム・回転・反転を独立して操作できます。描画はメインキャンバスで行います。',
+  'Native drawing engine is not active.': 'ネイティブ描画エンジンが有効ではありません。',
+  'Drawing from the second view is not available on this platform.':
+    'このプラットフォームでは第二表示からの描画に対応していません。',
+  'Rotate Left 15°': '左に15°回転',
+  'Rotate Right 15°': '右に15°回転',
+  'Actual Size (100%)': '等倍表示 (100%)',
+  'Fit to View': 'ビューに合わせる',
+  'Reset View': '表示をリセット',
 
   // Narrow icon-strip / tab short labels
   'panelShort::Tool': 'ツール',
@@ -26,6 +38,7 @@ export const JA_WORKSPACE: TranslationDictionary = {
   'panelShort::Prop': 'プロパティ',
   'panelShort::Size': 'サイズ',
   'panelShort::Nav': 'ナビ',
+  'panelShort::View 2': '第二',
   'panelShort::Refs': '参照',
   'panelShort::3D': '3D',
   'panelShort::Info': '情報',
@@ -868,4 +881,249 @@ export const JA_WORKSPACE: TranslationDictionary = {
   'The yellow of animation correction paper': '作画修正用紙の黄色',
   'Your AI agent is exporting an animation': 'AIエージェントがアニメーションを書き出しています',
   'Cancel export': '書き出しをキャンセル',
+  'Collapse action steps': 'アクション手順を折りたたむ',
+  'Expand action steps': 'アクション手順を展開',
+  'Open a document to play auto actions': 'オートアクションを再生するにはドキュメントを開いてください',
+  'Playing auto action...': 'オートアクションを再生中...',
+  'Record at least one step before playing': '再生する前に1つ以上の手順を記録してください',
+  'Delete Auto Action': 'オートアクションを削除',
+  'Delete "{name}" and its {count} recorded steps? This cannot be undone.':
+    '「{name}」と記録された {count} 件の手順を削除しますか？元に戻せません。',
+  'Toggle step "{label}"': '手順「{label}」を切り替え',
+  'Dismiss error': 'エラーを閉じる',
+  'Search library...': 'ライブラリを検索...',
+  'Favourites only': 'お気に入りのみ',
+  'Import Library (.inklib)': 'ライブラリを読み込む (.inklib)',
+  'Export visible set (.inklib)': '表示中のセットを書き出す (.inklib)',
+  'Aniframe Library': 'Aniframeライブラリ',
+  'Export Library': 'ライブラリを書き出す',
+  'Exported {name}': '{name} を書き出しました',
+  'Templates': 'テンプレート',
+  'Images': '画像',
+  'Brush Tips': 'ブラシ先端',
+  'Save Layers': 'レイヤーを保存',
+  'Add Image': '画像を追加',
+  'Link Tip': '先端をリンク',
+  'Scale to fit': 'キャンバスに合わせて拡大縮小',
+  'Link a tip from Tip Library (no copy stored):': '先端ライブラリからリンク（コピーは保存しません）:',
+  'Unfiled': '未分類',
+  'Folder name': 'フォルダー名',
+  'Delete Folder': 'フォルダーを削除',
+  'Delete folder "{name}"? Its items will stay in Unfiled.':
+    'フォルダー「{name}」を削除しますか？項目は「未分類」に残ります。',
+  'Delete Library Item': 'ライブラリ項目を削除',
+  'Delete "{name}" from Library? You can undo this during this session.':
+    '「{name}」をライブラリから削除しますか？このセッション中は元に戻せます。',
+  'Deleted "{name}"': '「{name}」を削除しました',
+  'Saved "{name}" to Library': '「{name}」をライブラリに保存しました',
+  'Added {n} image(s) to Library': '{n} 件の画像をライブラリに追加しました',
+  'Imported {n} item(s) to Library': '{n} 件の項目をライブラリに読み込みました',
+  'Inserted "{name}"': '「{name}」を挿入しました',
+  'Placed "{name}" as a layer': '「{name}」をレイヤーとして配置しました',
+  'Applied "{name}" as repeating fill texture': '「{name}」を繰り返し塗りつぶしテクスチャとして適用しました',
+  'Applied brush tip "{name}"': 'ブラシ先端「{name}」を適用しました',
+  'Could not save layer template.': 'レイヤーテンプレートを保存できませんでした。',
+  'Could not import image.': '画像を読み込めませんでした。',
+  'Could not import library file.': 'ライブラリファイルを読み込めませんでした。',
+  'Could not export library.': 'ライブラリを書き出せませんでした。',
+  'Could not create folder.': 'フォルダーを作成できませんでした。',
+  'Could not insert layer template.': 'レイヤーテンプレートを挿入できませんでした。',
+  'Could not place image on layer.': '画像をレイヤーに配置できませんでした。',
+  'Could not apply fill texture.': '塗りつぶしテクスチャを適用できませんでした。',
+  'Loading library...': 'ライブラリを読み込み中...',
+  'No library items match your filter.': '条件に一致するライブラリ項目がありません。',
+  'Save selected layers, add images, or link brush tips to build your local library.':
+    '選択したレイヤーの保存、画像の追加、ブラシ先端のリンクでローカルライブラリを作成できます。',
+  'Toggle Favourite': 'お気に入りを切り替え',
+  'Export item': '項目を書き出す',
+  'Picture': '画像',
+  'Missing tip': '先端が見つかりません',
+  'Edit tags': 'タグを編集',
+  'tag1, tag2': 'タグ1, タグ2',
+  'Insert': '挿入',
+  'Place Layer': 'レイヤー配置',
+  'Fill Texture': '塗りテクスチャ',
+  'Use Tip': '先端を使用',
+  'items': '件',
+  'Your library is empty.': 'ライブラリはまだ空です。',
+  'Clear filters': 'フィルターをクリア',
+  'Rename item': '項目名を変更',
+  'Rename folder': 'フォルダー名を変更',
+  'Import warnings': '読み込みの警告',
+  'Start fresh index': '新しいインデックスを作成',
+  'Keep the damaged index file renamed beside it and start a fresh empty library index? Your saved asset files stay in the library folder.':
+    '破損したインデックスファイルは別名で残したまま、新しい空のライブラリインデックスを開始しますか？保存済みの素材ファイルはライブラリフォルダーに残ります。',
+  'Started a fresh library index. The damaged index was kept renamed beside it.':
+    '新しいライブラリインデックスを開始しました。破損したインデックスは別名で隣に残しています。',
+  'Could not reset library index.': 'ライブラリインデックスをリセットできませんでした。',
+  'Imported {n} item(s) to Library ({skipped} skipped — see warnings)':
+    '{n} 件の項目をライブラリに読み込みました（{skipped} 件をスキップ — 警告を確認してください）',
+  'Could not rename folder.': 'フォルダー名を変更できませんでした。',
+  'Could not rename item.': '項目名を変更できませんでした。',
+  'Could not delete folder.': 'フォルダーを削除できませんでした。',
+  'Could not delete library item.': 'ライブラリ項目を削除できませんでした。',
+  'Could not restore library item.': 'ライブラリ項目を復元できませんでした。',
+  'Could not update tags.': 'タグを更新できませんでした。',
+  'Could not link brush tip.': 'ブラシ先端をリンクできませんでした。',
+  'The library index file is damaged and could not be read. Your existing files were left untouched.':
+    'ライブラリのインデックスファイルが破損しているため読み込めませんでした。既存のファイルは変更されていません。',
+  'This library was saved by a newer version of Aniframe (format v{version}). Update Aniframe to open it; your files were left untouched.':
+    'このライブラリは新しいバージョンの Aniframe（形式 v{version}）で保存されています。開くには Aniframe を更新してください。ファイルは変更されていません。',
+  'Could not read the library folder. Your existing files were left untouched.':
+    'ライブラリフォルダーを読み込めませんでした。既存のファイルは変更されていません。',
+  'Library could not be loaded, so saving is paused to protect your files. Try again or start a fresh index.':
+    'ライブラリを読み込めなかったため、ファイル保護のため保存を一時停止しています。再試行するか、新しいインデックスを作成してください。',
+  'Failed to load library.': 'ライブラリを読み込めませんでした。',
+  'A fresh library index can only be started when the existing index file is damaged.':
+    '新しいライブラリインデックスは、既存のインデックスファイルが破損している場合にのみ作成できます。',
+  'Library supports at most {max} folders.': 'ライブラリに作成できるフォルダーは最大 {max} 個です。',
+  'Library is full ({max} items). Delete unused items first.':
+    'ライブラリがいっぱいです（最大 {max} 件）。不要な項目を削除してください。',
+  'Open a document first to save a layer template.':
+    'レイヤーテンプレートを保存するには、先にドキュメントを開いてください。',
+  'The image file is empty. Nothing was changed.':
+    '画像ファイルが空です。何も変更されていません。',
+  'Image exceeds the 32 MB library item limit. Nothing was changed.':
+    '画像がライブラリ項目の上限（32 MB）を超えています。何も変更されていません。',
+  'Invalid brush tip link.': 'ブラシ先端のリンクが無効です。',
+  'Layer template not found.': 'レイヤーテンプレートが見つかりません。',
+  'Open a document first to insert a layer template.':
+    'レイヤーテンプレートを挿入するには、先にドキュメントを開いてください。',
+  'The template data file is missing from the library folder. Nothing was changed.':
+    'テンプレートのデータファイルがライブラリフォルダーに見つかりません。何も変更されていません。',
+  'Library image not found.': 'ライブラリ画像が見つかりません。',
+  'Open a document first to place an image.':
+    '画像を配置するには、先にドキュメントを開いてください。',
+  'The image file is missing from the library folder. Nothing was changed.':
+    '画像ファイルがライブラリフォルダーに見つかりません。何も変更されていません。',
+  'Open a document first to apply a repeating fill texture.':
+    '繰り返し塗りつぶしテクスチャを適用するには、先にドキュメントを開いてください。',
+  'Brush tip link not found.': 'ブラシ先端のリンクが見つかりません。',
+  'Importing {count} item(s) would exceed the {max}-item library limit. Nothing was changed.':
+    '{count} 件を読み込むとライブラリの上限（{max} 件）を超えてしまいます。何も変更されていません。',
+  'Invalid library asset ID.': 'ライブラリ素材 ID が無効です。',
+  'Library item exceeds the per-item size limit.':
+    'ライブラリ項目が1件あたりのサイズ上限を超えています。',
+  'Library storage quota limit exceeded. Delete unused items to free space.':
+    'ライブラリの容量上限に達しました。不要な項目を削除して空き容量を確保してください。',
+  'Invalid base64 payload.': 'Base64 データが無効です。',
+  'File is too small to be a valid PNG, JPEG, or WebP image.':
+    'ファイルが小さすぎるため、有効な PNG / JPEG / WebP 画像ではありません。',
+  'JPEG image header is malformed or missing dimensions.':
+    'JPEG 画像のヘッダーが破損しているかサイズ情報がありません。',
+  'WebP image header is malformed or unsupported.':
+    'WebP 画像のヘッダーが破損しているか未対応です。',
+  'Unsupported image format. Only PNG, JPEG, and WebP images are supported.':
+    '未対応の画像形式です。PNG・JPEG・WebP 画像のみ対応しています。',
+  'Layer "{name}" ({w}×{h}) exceeds the library raster size limit (max {maxDim} px side, {maxMp} MP). Trim or split it before saving.':
+    'レイヤー「{name}」（{w}×{h}）がライブラリのラスター上限（1辺最大 {maxDim} px、最大 {maxMp} MP）を超えています。保存前に切り抜くか分割してください。',
+  'Image dimensions ({w}×{h}) exceed the {max} px safety limit.':
+    '画像サイズ（{w}×{h}）が安全上限（{max} px）を超えています。',
+  'Imported library file exceeds the decompressed size limit.':
+    '読み込んだライブラリファイルが展開後のサイズ上限を超えています。',
+  'Template layer data exceeds the decompressed size limit.':
+    'テンプレートレイヤーのデータが展開後のサイズ上限を超えています。',
+  'Layer "{name}" has invalid {field} data.':
+    'レイヤー「{name}」の {field} データが無効です。',
+  'Layer "{name}" has too many vector points to import safely.':
+    'レイヤー「{name}」のベクター制御点が多すぎるため安全に読み込めません。',
+  'Layer "{name}" has {count} vector strokes (limit {max}). Split it across layers before saving.':
+    'レイヤー「{name}」には {count} 本のベクターストロークがあります（上限 {max} 本）。保存前にレイヤーを分割してください。',
+  'Layer "{name}" has {count} comic frames (limit {max}). Split it across layers before saving.':
+    'レイヤー「{name}」には {count} 個のコマ枠があります（上限 {max} 個）。保存前にレイヤーを分割してください。',
+  'Layer "{name}" has invalid raster coordinates or data.':
+    'レイヤー「{name}」のラスター座標またはデータが無効です。',
+  'Layer "{name}" pixels exceed the library size limit.':
+    'レイヤー「{name}」のピクセルデータがライブラリのサイズ上限を超えています。',
+  'Layer "{name}" pixel byte length does not match its dimensions.':
+    'レイヤー「{name}」のピクセルバイト長がサイズと一致しません。',
+  'Layer "{name}" has invalid mask data.': 'レイヤー「{name}」のマスクデータが無効です。',
+  'Layer "{name}" mask exceeds the library size limit.':
+    'レイヤー「{name}」のマスクがライブラリのサイズ上限を超えています。',
+  'Layer "{name}" mask byte length does not match its dimensions.':
+    'レイヤー「{name}」のマスクバイト長がサイズと一致しません。',
+  'Layer template payload is missing or invalid.':
+    'レイヤーテンプレートのデータが不足しているか無効です。',
+  'Invalid layer template payload kind.': 'レイヤーテンプレートのデータ種別が無効です。',
+  'Unsupported layer template version ({version}).':
+    '未対応のレイヤーテンプレートバージョン（{version}）です。',
+  'Layer template contains no layers.': 'レイヤーテンプレートにレイヤーが含まれていません。',
+  'Layer template exceeds the {max}-layer limit.':
+    'レイヤーテンプレートが上限の {max} レイヤーを超えています。',
+  'Layer template contains no valid layers.':
+    'レイヤーテンプレートに有効なレイヤーがありません。',
+  'Select at least one library item to export.':
+    '書き出すライブラリ項目を1つ以上選択してください。',
+  'Cannot export {count} items at once (limit {max}). Filter by folder or tag to export smaller sets.':
+    '{count} 件を一度に書き出すことはできません（上限 {max} 件）。フォルダーやタグで絞り込んで分けて書き出してください。',
+  'Export exceeds the {max} MB bundle limit. Export fewer items at once.':
+    '書き出しサイズがバンドル上限の {max} MB を超えています。項目数を減らして書き出してください。',
+  'Could not export because data files are missing for: {names}. Nothing was exported.':
+    '次の項目のデータファイルが見つからないため書き出せませんでした: {names}。何も書き出されていません。',
+  'The library file is empty. Nothing was changed.':
+    'ライブラリファイルが空です。何も変更されていません。',
+  'The library file exceeds the 64 MB import limit. Nothing was changed.':
+    'ライブラリファイルが読み込み上限（64 MB）を超えています。何も変更されていません。',
+  'Could not read this library file (corrupted or unsupported format). Nothing was changed.':
+    'このライブラリファイルを読み込めませんでした（破損または未対応形式）。何も変更されていません。',
+  'Invalid library bundle structure. Nothing was changed.':
+    'ライブラリバンドルの構造が無効です。何も変更されていません。',
+  'This file is not an Aniframe library bundle (.inklib). Nothing was changed.':
+    'このファイルは Aniframe ライブラリバンドル（.inklib）ではありません。何も変更されていません。',
+  'Unsupported library bundle version ({version}). Update Aniframe to import it. Nothing was changed.':
+    '未対応のライブラリバンドルバージョン（{version}）です。読み込むには Aniframe を更新してください。何も変更されていません。',
+  'This library bundle contains no items. Nothing was changed.':
+    'このライブラリバンドルには項目が含まれていません。何も変更されていません。',
+  'This bundle contains more than {max} items. Split it into smaller sets. Nothing was changed.':
+    'このバンドルには {max} 件を超える項目が含まれています。小さく分割してください。何も変更されていません。',
+  'Skipped malformed item #{index}.': '不正な項目 #{index} をスキップしました。',
+  'Skipped item #{index} with unsupported type.':
+    '未対応の種類の項目 #{index} をスキップしました。',
+  'Skipped brush tip "{name}" (invalid tip link).':
+    'ブラシ先端「{name}」をスキップしました（リンクが無効）。',
+  'Skipped template "{name}" (exceeds size limit).':
+    'テンプレート「{name}」をスキップしました（サイズ上限超過）。',
+  'Skipped image "{name}" (missing image bytes).':
+    '画像「{name}」をスキップしました（画像データなし）。',
+  'Skipped image "{name}" (exceeds size limit).':
+    '画像「{name}」をスキップしました（サイズ上限超過）。',
+  'Skipped "{name}": {reason}': '「{name}」をスキップしました: {reason}',
+  'invalid data': '無効なデータ',
+  'No valid items were found in this library bundle. Nothing was changed.':
+    'このライブラリバンドルに有効な項目が見つかりませんでした。何も変更されていません。',
+  'Select at least one non-background layer or folder to save as a template.':
+    'テンプレートとして保存する背景以外のレイヤーまたはフォルダーを1つ以上選択してください。',
+  'A layer template can hold at most {max} layers.':
+    'レイヤーテンプレートに保存できるレイヤーは最大 {max} 枚です。',
+  'Canvas dimensions ({w}×{h}) exceed the {max} px library limit.':
+    'キャンバスサイズ（{w}×{h}）がライブラリの上限（{max} px）を超えています。',
+  'This layer template exceeds the 32 MB per-item limit. Try saving fewer layers.':
+    'このレイヤーテンプレートは1項目あたり 32 MB の上限を超えています。レイヤー数を減らしてみてください。',
+  'The native drawing engine is not ready. Nothing was changed.':
+    'ネイティブ描画エンジンの準備ができていません。何も変更されていません。',
+  'Select a drawing layer first to apply a repeating fill texture.':
+    '繰り返し塗りつぶしテクスチャを適用する描画レイヤーを先に選択してください。',
+  'The linked brush tip is no longer in the Tip Library. Nothing was changed.':
+    'リンク先のブラシ先端が先端ライブラリに見つかりません。何も変更されていません。',
+  'Draw in Second View is unavailable on this platform or while the native drawing engine is inactive.':
+    'このプラットフォーム、またはネイティブ描画エンジンが無効な間はサブビューでの描画を利用できません。',
+  'Select a brush or eraser tool to draw in Second View. Drag to pan.':
+    'サブビューで描くにはブラシまたは消しゴムツールを選択してください。ドラッグでパンします。',
+  'Draw directly here with brush or eraser. Hold Space or use middle-click to pan.':
+    'ブラシや消しゴムでここから直接描けます。Spaceキーを押しながらドラッグまたは中ボタンドラッグでパンします。',
+  'Recently Closed': '最近閉じたキャンバス',
+  'Recently Closed...': '最近閉じたキャンバス...',
+  'No recently closed canvases': '最近閉じたキャンバスはありません',
+  'Kept for 7 days': '7日間保持',
+  'Unsaved canvases you close are kept for 7 days, then deleted.': '未保存のまま閉じたキャンバスは7日間保持され、その後削除されます。',
+  'Closed At': '閉じた日時',
+  'Permanently discard every closed canvas': '閉じたキャンバスをすべて完全に破棄',
+  'Discard All': 'すべて破棄',
+  'Closed canvas discarded': '閉じたキャンバスを破棄しました',
+  'What you do not save stays under File > Recently Closed for 7 days.': '保存しなかった内容は、ファイル > 最近閉じたキャンバス に7日間残ります。',
+  'Could not keep your unsaved work, so nothing was closed. Save your canvases or free disk space, then try again.': '未保存の作業を保持できなかったため、何も閉じませんでした。キャンバスを保存するか、ディスクの空き容量を増やしてから、もう一度お試しください。',
+  'Could not keep your unsaved work, so the tab stays open. Save the canvas or free disk space, then try again. ({error})': '未保存の作業を保持できなかったため、タブは開いたままです。キャンバスを保存するか、ディスクの空き容量を増やしてから、もう一度お試しください。（{error}）',
+  'Pin to Light Table': 'ライトテーブルに固定',
+  'Remove from light table': 'ライトテーブルから外す',
+  'Clear light table': 'ライトテーブルをクリア',
 };

@@ -181,6 +181,29 @@ fn a_drawing_late_on_an_extra_track_counts_as_a_long_timeline() {
 }
 
 #[test]
+fn a_drawing_on_no_frame_is_guarded_from_older_apps_and_comes_back() {
+    let on = |main: serde_json::Value, track: serde_json::Value| {
+        let mut t = timeline(24, &[0]);
+        t["unassignedCels"] = main;
+        t["tracks"] = track;
+        t
+    };
+    let none = serde_json::json!([]);
+    let mouth = serde_json::json!([{ "id": "mouth", "name": "Mouth", "cels": {}, "unassignedCels": ["spare"] }]);
+    for (animation, names) in [
+        (on(serde_json::json!(["spare"]), none.clone()), vec!["unassigned-drawings"]),
+        (on(none.clone(), mouth), vec!["animation-tracks", "unassigned-drawings"]),
+    ] {
+        let zip = save(animation.clone());
+        let written: serde_json::Value = serde_json::from_slice(&manifest(&zip)).unwrap();
+        assert_eq!(written["requires"], serde_json::json!(names));
+        assert!(serde_json::from_slice::<OldManifest>(&manifest(&zip)).is_err());
+        assert_eq!(open(&zip).unwrap().animation_timeline.unwrap()["tracks"], animation["tracks"]);
+    }
+    assert!(serde_json::from_slice::<OldManifest>(&manifest(&save(on(none.clone(), none)))).is_ok());
+}
+
+#[test]
 fn pixels_an_agent_writes_come_back_exactly_after_saving() {
     let size = CanvasDimensions { width: 64, height: 64, dpi: 72 };
     let mut doc = Document::new_blank("px", "Px", size, CanvasColorMode::Color, "#ffffff", 60.0, 10);
@@ -199,16 +222,17 @@ fn pixels_an_agent_writes_come_back_exactly_after_saving() {
 fn the_saved_preview_shows_the_drawings_of_the_playheads_frame_on_every_visible_track() {
     let size = CanvasDimensions { width: 64, height: 64, dpi: 72 };
     let mut doc = Document::new_blank("p", "P", size, CanvasColorMode::Color, "transparent", 60.0, 10);
-    // Each drawing paints its own pixel: two faces, a mouth, and one on a hidden track.
-    for (at, id) in ["face-1", "face-2", "mouth", "guide"].into_iter().enumerate() {
+    // Each drawing paints its own pixel: two faces, a mouth, one on a hidden track, two on no frame.
+    for (at, id) in ["face-1", "face-2", "mouth", "guide", "spare", "spare-mouth"].into_iter().enumerate() {
         doc.add_layer(LayerNodeMeta::new_raster(id, id), Some(0), false, false);
         let rect = RectI32::new(at as i32 * 8, 0, 1, 1);
         doc.ingest_dirty_rect(id, rect, &[255, 0, 0, 255], false, true, "raster", "Paint", None, None, None).unwrap();
     }
     doc.animation_timeline = Some(serde_json::json!({
         "fps": 12, "totalFrames": 4, "currentFrame": 1, "cels": { "0": "face-1", "1": "face-1", "2": "face-2" },
+        "unassignedCels": ["spare"],
         "tracks": [
-            { "id": "mouth", "name": "Mouth", "cels": { "1": "mouth" } },
+            { "id": "mouth", "name": "Mouth", "cels": { "1": "mouth" }, "unassignedCels": ["spare-mouth"] },
             { "id": "guide", "name": "Guide", "cels": { "1": "guide" }, "hidden": true },
         ],
     }));
@@ -219,7 +243,7 @@ fn the_saved_preview_shows_the_drawings_of_the_playheads_frame_on_every_visible_
     assert_eq!(width, 64);
     // Painted pixels are red on the white of the preview.
     let painted = |at: usize| rgba[at * 8 * 4 + 1] == 0;
-    assert_eq!([painted(0), painted(1), painted(2), painted(3)], [true, false, true, false]);
+    assert_eq!([0, 1, 2, 3, 4, 5].map(painted), [true, false, true, false, false, false]);
     let (_, _, recovery) = crate::io::wal::encode_document_checkpoint(&doc, None).unwrap();
     let (_, _, recovered_rgba) = png_codec::decode_png_rgba8(&recovery).unwrap();
     assert!(recovered_rgba == rgba, "recovery and saved preview should show the same drawings");

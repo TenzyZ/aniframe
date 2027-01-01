@@ -1775,6 +1775,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     layer_color_enabled: None,
                     layer_color: None,
                     layer_sub_color: None,
+                    adjustment_data: None,
+                    styles: None,
                     tiles: Vec::new(),
                     mask,
                 };
@@ -1959,6 +1961,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 layer_color_enabled,
                 layer_color,
                 layer_sub_color,
+                adjustment_data: None,
+                styles: None,
                 tiles,
                 mask,
             }

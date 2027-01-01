@@ -34,6 +34,7 @@ import {
 } from '../../utils/osFileOpen';
 import { extractFilenameFromPath, getExtensionLower } from '../../utils/fileDropImport';
 import { serializeDocument } from '../../utils/saveManager/fileActions';
+import { findPsdUnsupportedItems } from '../../utils/saveManager/psdExport';
 import { sanitizeDocumentStem } from '../../utils/saveManager/fileNameUtils';
 import { artworkTimeTracker } from '../../utils/artworkTimeTracker';
 import { globalTimelapseManager } from '../../utils/timelapseEngine';
@@ -321,7 +322,7 @@ export function createFilesAdapter(kit: AdapterKit): FilesAdapter {
       return openPath(recent.path, recent.id, beforeOpen, recent);
     },
 
-    async saveCopy(docId, format, name) {
+    async saveCopy(docId, format, name, options) {
       ensureActive(docId);
       const state = useDocumentStore.getState();
       const stem = fileStem(name ?? activeName(docId));
@@ -339,24 +340,46 @@ export function createFilesAdapter(kit: AdapterKit): FilesAdapter {
         });
         return agentFiles<Written>('agent_save_ink', { docId, name: stem });
       }
+      const layers = props().layersRef.current;
+      const flattened = Boolean(options?.flattened);
+      const animationTimeline = currentTimeline();
+      const unsupported = findPsdUnsupportedItems(layers, {
+        name: activeName(docId),
+        animated: Boolean(animationTimeline),
+      }).map((item) => ({
+        layer: item.layerName,
+        property: item.property,
+        label: item.label,
+      }));
       const psd = await serializeDocument(
         {
           name: stem,
           dimensions: state.dimensions,
           colorMode: state.colorMode,
-          layers: props().layersRef.current,
+          layers,
           getEffectiveOpacity: (layer) => layer.opacity,
           isLayerEffectivelyVisible: (layer) => layer.visible,
           tabId: docId,
           workTimeMs,
+          animationTimeline,
         },
-        '.psd'
+        '.psd',
+        { includeFlattenedLook: flattened }
       );
-      return writeFile(stem, 'psd', psd.rawBytes!);
+      const written = await writeFile(stem, 'psd', psd.rawBytes!);
+      return {
+        ...written,
+        flattened,
+        ...(unsupported.length > 0 ? { unsupported } : {}),
+      };
     },
 
     async readImage(path) {
       return new Uint8Array(await agentFiles<ArrayBuffer>('agent_read_image', { path }));
+    },
+
+    async readVideo(path) {
+      return new Uint8Array(await agentFiles<ArrayBuffer>('agent_read_video', { path }));
     },
 
     async importImage(docId, request) {

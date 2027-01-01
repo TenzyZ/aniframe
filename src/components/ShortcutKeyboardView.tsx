@@ -721,11 +721,11 @@ export const ShortcutKeyboardView: React.FC<ShortcutKeyboardViewProps> = ({
             </span>
 
             {slots.ctrlSecondary ? (
-              <span className="text-[8.5px] leading-[1.08] text-ui-accent font-medium text-right line-clamp-2 break-words min-w-0">
+              <span className="text-[10px] leading-[1.08] text-ui-accent font-medium text-right line-clamp-2 break-words min-w-0">
                 {td(slots.ctrlSecondary.command.label)}
               </span>
             ) : spaceHolds.ctrlHold ? (
-              <span className="text-[8.5px] leading-[1.08] text-ui-accent font-medium text-right truncate min-w-0">
+              <span className="text-[10px] leading-[1.08] text-ui-accent font-medium text-right truncate min-w-0">
                 {t(spaceHolds.ctrlHold.actionLabel)}
               </span>
             ) : null}

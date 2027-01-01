@@ -23,6 +23,15 @@ pub fn simplify_brush_for_cpu(brush: &mut NativeBrushConfig) {
     brush.is_ribbon = false;
 }
 
+/// Makes GPU-only brush kinds fall back to stamps for the CPU agent-stroke renderer, while
+/// keeping `color_mixing` and `wet_edge` (both implemented natively on CPU).
+pub fn simplify_agent_brush_for_cpu(brush: &mut NativeBrushConfig) {
+    brush.render_mode = crate::brush::BrushRenderMode::Stamp;
+    brush.natural_paint = None;
+    brush.impasto = None;
+    brush.is_ribbon = false;
+}
+
 /// Paints `strokes` (in order) onto a transparent `w × h` canvas; returns straight RGBA8.
 fn paint_strokes(
     tips: &mut CpuTipStore,

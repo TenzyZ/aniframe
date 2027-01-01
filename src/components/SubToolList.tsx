@@ -53,7 +53,7 @@ import type { BrushListStyle, DensityPreset } from '../types/appearance';
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
-  importBrushFile,
+  importBrushPackFile,
   isSupportedBrushFileName,
 } from '../utils/inkbBrushFormat';
 import {
@@ -938,7 +938,40 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
     ) => {
       setIsImportingSut(true);
       try {
-        const parsedBrush = await importBrushFile(file);
+        const res = await importBrushPackFile(file);
+        const importedBrushes = res.brushes;
+        const firstBrush = importedBrushes[0];
+        if (res.groupId && res.groupName) {
+          // Multi-brush pack (.abr): new group named after the file; never modify or replace existing presets.
+          const newIds = new Set(importedBrushes.map((b) => b.id));
+          setCustomBrushes((prev) => [...importedBrushes, ...prev.filter((b) => !newIds.has(b.id))]);
+          setCollapsedSections((prev) => {
+            const key = `custom-group:${res.groupId}`;
+            return prev[key] ? { ...prev, [key]: false } : prev;
+          });
+          saveActivePresetId(firstBrush.id);
+          const totalWarnings =
+            importedBrushes.reduce((sum, b) => sum + (b.importWarnings?.length ?? 0), 0);
+          if (totalWarnings > 0) {
+            uiStoreActions.showToast(
+              t('Imported {count} brushes into "{group}" ({warnings} notices — check Brush Studio)', {
+                count: importedBrushes.length,
+                group: res.groupName,
+                warnings: totalWarnings,
+              })
+            );
+          } else {
+            uiStoreActions.showToast(
+              t('Imported {count} brushes into "{group}"', {
+                count: importedBrushes.length,
+                group: res.groupName,
+              })
+            );
+          }
+          return;
+        }
+
+        const parsedBrush = firstBrush;
         setCustomBrushes((prev) => [
           parsedBrush,
           ...prev.filter(
@@ -1809,7 +1842,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
             {boundShortcut && (
               <span
                 data-testid={`subtool-shortcut-badge-${presetId}`}
-                className="pointer-events-none absolute bottom-0.5 left-1 text-[7.5px] leading-none font-ui-mono tabular-nums px-0.5 py-[1px] rounded-[2px] bg-ui-panel/90 text-ui-accent border border-ui-subtle"
+                className="pointer-events-none absolute bottom-0.5 left-1 text-[10px] leading-none font-ui-mono tabular-nums px-0.5 py-[1px] rounded-[2px] bg-ui-panel/90 text-ui-accent border border-ui-subtle"
                 title={t('Shortcut: {shortcut}', {
                   shortcut: formatShortcutLabel(boundShortcut),
                 })}
@@ -1942,7 +1975,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 <div className="flex items-center justify-end gap-1 min-w-0">
                   <span
                     data-testid={`subtool-shortcut-badge-${presetId}`}
-                    className="text-[8px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0 ml-auto"
+                    className="text-[10px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0 ml-auto"
                     title={t('Shortcut: {shortcut}', {
                       shortcut: formatShortcutLabel(boundShortcut),
                     })}
@@ -2021,7 +2054,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
             {boundShortcut && (
               <span
                 data-testid={`subtool-shortcut-badge-${presetId}`}
-                className="text-[8.5px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0"
+                className="text-[10px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0"
                 title={t('Shortcut: {shortcut}', {
                   shortcut: formatShortcutLabel(boundShortcut),
                 })}
@@ -2202,7 +2235,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
               <div className="flex items-center gap-1 min-w-0">
                 <span
                   data-testid={`subtool-shortcut-badge-${presetId}`}
-                  className="text-[8px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0"
+                  className="text-[10px] font-ui-mono tabular-nums px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle shrink-0"
                   title={t('Shortcut: {shortcut}', {
                     shortcut: formatShortcutLabel(boundShortcut),
                   })}
@@ -2408,7 +2441,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
               {groupShortcut && (
                 <span
                   data-testid={`subtool-group-shortcut-badge-${group.id}`}
-                  className="text-[8.5px] font-ui-mono px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle"
+                  className="text-[10px] font-ui-mono px-1 py-px rounded-ui-xs bg-ui-input text-ui-accent border border-ui-subtle"
                   title={t('Group shortcut: {shortcut}', {
                     shortcut: formatShortcutLabel(groupShortcut),
                   })}
@@ -2646,7 +2679,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 pendingImportTargetGroupRef.current = null;
                 sutInputRef.current?.click();
               }}
-              title={t('Import Brush (.inkb, .sut)')}
+              title={t('Import Brush (.inkb, .sut, .abr)')}
               icon={<FolderDown className="w-2.5 h-2.5" />}
             />
             <IconButton
@@ -3044,7 +3077,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           type="file"
           ref={sutInputRef}
           data-testid="subtool-import-file-input"
-          accept=".inkb,.sut"
+          accept=".inkb,.sut,.abr"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -3089,7 +3122,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           {isDraggingFileOver && (
             <div className="absolute inset-1 bg-ui-elevated/95 border border-ui-accent-border rounded-ui-sm flex flex-col items-center justify-center p-2 text-center z-30 pointer-events-none">
               <FolderDown className="w-4 h-4 text-ui-accent mb-1" />
-              <span className="text-[10px] text-ui-primary">{t('Drop .inkb / .sut')}</span>
+              <span className="text-[10px] text-ui-primary">{t('Drop .inkb / .sut / .abr')}</span>
             </div>
           )}
 
@@ -3123,7 +3156,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 data-testid="subtool-decoration-empty-state"
                 className="px-2 py-4 text-[10px] text-ui-muted text-center border border-dashed border-ui-default rounded-ui-sm"
               >
-                {t('No decoration brushes. Import (.inkb / .sut) or click New to add one.')}
+                {t('No decoration brushes. Import (.inkb / .sut / .abr) or click New to add one.')}
               </div>
             )}
 
@@ -3221,7 +3254,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 data-testid="subtool-brush-empty-state"
                 className="px-2 py-4 text-[10px] text-ui-muted text-center border border-dashed border-ui-default rounded-ui-sm space-y-2"
               >
-                <div>{t('No brushes available. Import (.inkb / .sut), click New, or restore default brushes.')}</div>
+                <div>{t('No brushes available. Import (.inkb / .sut / .abr), click New, or restore default brushes.')}</div>
                 {deletedBuiltinIds.length > 0 && (
                   <button
                     type="button"
@@ -3823,7 +3856,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                   pendingImportTargetGroupRef.current = grp;
                   sutInputRef.current?.click();
                 }}
-                title={t('Import Brush (.inkb, .sut)')}
+                title={t('Import Brush (.inkb, .sut, .abr)')}
                 className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ui-sm hover:bg-ui-control-hover cursor-pointer text-left"
               >
                 <FolderDown className="w-3 h-3 text-ui-accent shrink-0" />
