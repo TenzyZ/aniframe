@@ -984,6 +984,7 @@ fn agent_coloured_tip_preserves_embedded_rgba_pixels() {
 
 #[test]
 fn gpu_cpu_parity_for_wet_edge_and_color_mixing_brushes() {
+    let _dx12_guard = crate::lock_dx12_test();
     use crate::brush::StrokeDabEmitter;
     use crate::gpu::GpuRenderer;
     use crate::stroke::{polyline_to_bezier_segments, StrokePoint};
