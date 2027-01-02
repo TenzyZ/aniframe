@@ -11,6 +11,7 @@
 
 <p align="center">
   <strong><a href="#install-on-windows">Install on Windows</a></strong> &middot;
+  <a href="#whats-new-in-v101">What's new in v1.0.1</a> &middot;
   <a href="#connect-your-ai-app-mcp">Connect your AI app (MCP)</a> &middot;
   <a href="#animate-a-blink">Animate a blink</a> &middot;
   <a href="#build-from-source">Build from source</a>
@@ -18,7 +19,7 @@
 
 ## Install on Windows
 
-**Windows 10 or 11 (x64)** · **[Download the latest version](https://github.com/TenzyZ/aniframe-app/releases/latest)**
+**Windows 10 or 11 (x64)** · **[Download the latest version](https://github.com/TenzyZ/aniframe/releases/latest)**
 
 1. Under **Assets**, download `Aniframe_<version>_x64-setup.exe`.
 2. Run it. No administrator rights are needed.
@@ -26,9 +27,20 @@
 
 The installer has no Windows code-signing certificate yet, so SmartScreen may warn that the publisher is unknown. Only run a setup from the page above; each release lists its SHA-256 so you can check the file.
 
-**Updates:** when a new version is out, the home screen shows **Download update**. Aniframe installs it only if it carries our signature, and asks first if you have unsaved work.
+**Updates:** when a new version is out, the home screen shows **Download update** along with what changed. Aniframe installs it only if it carries our signature, and asks first if you have unsaved work.
 
 Setup may need internet to install WebView2. Drawing and animation work offline without Node.js or an AI client.
+
+## What's new in v1.0.1
+
+- **7-day unsaved recovery:** recover unsaved canvases under **File → Recently Closed**, even after choosing Do Not Save.
+- **Light Table & reference tools:** pin, move, rotate and fade layers on the Light Table for in-betweens; open a Second View with independent zoom, rotation and flip, Sharp Pixels, Green Backing, motion guides and step-through video reference.
+- **New brushes & colouring tools:** Solid Graphite, tapered Solid Ink, four anime background brushes (Flat Background Gouache, Foliage Dab, Soft Cumulus, Dry Background Brush), colour brush tip capture, `.abr` import, `.inklib` library sharing, outline gap detection, live adjustment layers and folder masks.
+- **Upgraded animation timeline:** reuse drawings across frames, keep drawings after removing them from the timeline, loop a range, play at half or quarter speed and zoom with `Ctrl` + mouse wheel.
+- **Better agent drawing:** follow up to four live agent cursors, let agents zoom and inspect 8× close-ups, trace pencil sketches into editable pen lines (`ink_over`), use shadow/highlight/midtone colour traces, and review consent prompts before agents pin references, open videos or copy images.
+- **In-app release notes:** read full update notes right on Home, Settings and About before clicking **Download update**.
+
+[Full changelog](CHANGELOG.md)
 
 ## Connect your AI app (MCP)
 
@@ -111,9 +123,10 @@ For detailed fast motion, start at 1920×1080 and draw the poses at 30 or 60 FPS
 
 ## Drawing and animation tools
 
-- **Animate** frame by frame, with a timeline, onion skin, and export to GIF, APNG, WebM, MP4 or PNG images.
-- **Draw** with pressure-sensitive brushes, or import Clip Studio `.sut` and Photoshop `.abr` brushes.
-- **Edit** with layers, selections, transforms, liquify, rulers, vector layers and filters.
+- **Animate** frame by frame with drawing reuse, Light Table pins, onion skin, motion guides, video reference, timeline looping and export to GIF, APNG, WebM, MP4 or PNG images.
+- **Draw** with pressure-sensitive brushes including Solid Graphite, Solid Ink and background brushes, capture colour tips, or import Clip Studio `.sut` and Photoshop `.abr` brushes.
+- **Edit** with layers, live adjustment layers, folder masks, gap detection, selections, transforms, liquify, rulers, vector layers and filters.
+- **Inspect & recover** with an independent Second View, **File → Recently Closed** 7-day unsaved recovery and `.inklib` library packs.
 - **Open** `.ink`, `.psd`, `.psb`, `.clip` and common image files. **Save** as `.ink`, `.psd`, `.psb`, `.png`, `.jpg` or `.webp`.
 - **Draw together** with other people on the same canvas.
 
