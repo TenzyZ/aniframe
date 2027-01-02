@@ -1,6 +1,7 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useRef } from 'react';
 import {
   AdjustmentLayerData,
+  AdjustmentLayerType,
   CanvasColorMode,
   CanvasDimensions,
   CanvasSelection,
@@ -10,6 +11,7 @@ import {
   LayerStyles,
   LayerTreeDelta,
   TileDelta,
+  isFolderLikeLayer,
 } from '../types/editor';
 import { documentStore } from '../utils/documentStore';
 import { guardCollabEdit } from '../utils/collabEditGuard';
@@ -28,10 +30,13 @@ import {
   toNativeTonalSpec,
 } from '../utils/toolConfigs';
 import {
+  addNativeLayer,
+  deleteNativeLayer,
   nativeClearToolPreview,
   nativeImageOpApply,
   nativeImageOpPreview,
   nativeLayerHistogram,
+  updateNativeLayer,
 } from '../utils/nativeEngineBridge';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { ToneLayerSettings } from '../types/editor';
@@ -81,7 +86,7 @@ export interface UseTonalAndFilterActionsParams {
     extraProps?: Partial<LayerItem>
   ) => void;
   addAdjustmentLayer: (
-    type: 'curves' | 'gradient-map' | 'levels' | 'color-balance',
+    type: AdjustmentLayerType,
     data: AdjustmentLayerData
   ) => void;
   updateAdjustmentData: (layerId: string, data: AdjustmentLayerData) => void;
@@ -112,6 +117,7 @@ export interface UseTonalAndFilterActionsParams {
 export function useTonalAndFilterActions({
   hasOpenDocument,
   dimensions,
+  layers,
   activeLayer,
   activeLayerId,
   selection,
@@ -129,35 +135,147 @@ export function useTonalAndFilterActions({
   convertLayer,
   showToast,
 }: UseTonalAndFilterActionsParams) {
+  const adjPreviewOriginalRef = useRef<{
+    docId: string;
+    layerId: string;
+    data: AdjustmentLayerData | undefined;
+  } | null>(null);
+  // `added` resolves once the engine holds the preview layer, so it is never changed or removed
+  // before it exists: a quick Cancel would otherwise leave it behind in the drawing.
+  const adjPreviewTempIdRef = useRef<{ docId: string; layerId: string; added: Promise<unknown> } | null>(null);
+
+  const clearAdjustmentPreview = useCallback(async () => {
+    const orig = adjPreviewOriginalRef.current;
+    adjPreviewOriginalRef.current = null;
+    if (orig && orig.data) {
+      await updateNativeLayer(orig.docId, orig.layerId, {
+        adjustmentData: orig.data,
+        recordHistory: false,
+      }).catch(() => {});
+    }
+    const temp = adjPreviewTempIdRef.current;
+    adjPreviewTempIdRef.current = null;
+    if (temp) {
+      await temp.added;
+      await deleteNativeLayer(temp.docId, temp.layerId, false).catch(() => {});
+    }
+  }, []);
+
   const handleOpenAdjustmentModal = useCallback(
     (
       layerId?: string,
-      initialType: 'curves' | 'gradient-map' | 'levels' | 'color-balance' = 'curves'
+      initialType: AdjustmentLayerType = 'curves'
     ) => {
+      const docId = documentStore.getActiveDocumentId();
+      if (layerId && docId) {
+        const existing = layers.find((l) => l.id === layerId);
+        adjPreviewOriginalRef.current = {
+          docId,
+          layerId,
+          data: existing?.adjustmentData,
+        };
+      } else {
+        adjPreviewOriginalRef.current = null;
+      }
+      adjPreviewTempIdRef.current = null;
       uiStoreActions.setAdjustmentModalState({
         isOpen: true,
         layerId: layerId || undefined,
         initialType,
       });
     },
-    []
+    [layers]
   );
 
+  const handleAdjustmentPreviewChange = useCallback(
+    (data: AdjustmentLayerData | null, enabled: boolean) => {
+      const docId = documentStore.getActiveDocumentId();
+      if (!docId) return;
+      const targetId = useUiStore.getState().adjustmentModalState.layerId;
+      if (targetId) {
+        const orig = adjPreviewOriginalRef.current;
+        const effective = enabled && data ? data : orig?.data;
+        if (effective) {
+          void updateNativeLayer(docId, targetId, {
+            adjustmentData: effective,
+            recordHistory: false,
+          });
+        }
+        return;
+      }
+      if (!enabled || !data) {
+        const temp = adjPreviewTempIdRef.current;
+        if (temp) {
+          adjPreviewTempIdRef.current = null;
+          void temp.added.then(() => deleteNativeLayer(temp.docId, temp.layerId, false)).catch(() => {});
+        }
+        return;
+      }
+      const existingTemp = adjPreviewTempIdRef.current;
+      if (existingTemp && existingTemp.docId === docId) {
+        void existingTemp.added
+          .then(() => updateNativeLayer(docId, existingTemp.layerId, { adjustmentData: data, recordHistory: false }))
+          .catch(() => {});
+      } else {
+        const tempId = `__adj_preview_${Date.now()}`;
+        const activeIdx = layers.findIndex((l) => l.id === activeLayerId);
+        const cur = layers[activeIdx];
+        const parentId = cur
+          ? isFolderLikeLayer(cur)
+            ? cur.id
+            : cur.parentId
+          : null;
+        const insertIndex =
+          activeIdx >= 0
+            ? cur && isFolderLikeLayer(cur)
+              ? activeIdx + 1
+              : activeIdx
+            : 0;
+        const previewLayer: LayerItem = {
+          id: tempId,
+          name: '__preview__',
+          type: 'adjustment',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          locked: false,
+          collapsed: false,
+          parentId,
+          adjustmentData: data,
+        };
+        adjPreviewTempIdRef.current = {
+          docId,
+          layerId: tempId,
+          added: addNativeLayer(docId, previewLayer, insertIndex, false).catch(() => {}),
+        };
+      }
+    },
+    [layers, activeLayerId]
+  );
+
+  const handleCloseAdjustmentModal = useCallback(() => {
+    void clearAdjustmentPreview();
+    uiStoreActions.setAdjustmentModalState({ isOpen: false });
+  }, [clearAdjustmentPreview]);
+
   const handleApplyAdjustment = useCallback(
-    (type: 'curves' | 'gradient-map' | 'levels' | 'color-balance', data: AdjustmentLayerData) => {
+    (type: AdjustmentLayerType, data: AdjustmentLayerData) => {
       const targetId = useUiStore.getState().adjustmentModalState.layerId;
       if (!guardCollabEdit(targetId ? [targetId] : [])) return;
       const adjTypeLabel = tc('adjustmentType', data.type);
-      if (targetId) {
-        updateAdjustmentData(targetId, data);
-        showToast(t('Updated {type} adjustment layer', { type: adjTypeLabel }));
-      } else {
-        addAdjustmentLayer(type, data);
-        showToast(t('Created new {type} adjustment layer', { type: adjTypeLabel }));
-      }
-      uiStoreActions.setAdjustmentModalState({ isOpen: false });
+      const finalize = () => {
+        if (targetId) {
+          updateAdjustmentData(targetId, data);
+          showToast(t('Updated {type} adjustment layer', { type: adjTypeLabel }));
+        } else {
+          addAdjustmentLayer(type, data);
+          showToast(t('Created new {type} adjustment layer', { type: adjTypeLabel }));
+        }
+        uiStoreActions.setAdjustmentModalState({ isOpen: false });
+      };
+      void clearAdjustmentPreview().finally(finalize);
     },
-    [updateAdjustmentData, addAdjustmentLayer, showToast]
+    [clearAdjustmentPreview, updateAdjustmentData, addAdjustmentLayer, showToast]
   );
 
   const handleOpenLayerStylesModal = useCallback(
@@ -541,6 +659,8 @@ export function useTonalAndFilterActions({
 
   return {
     handleOpenAdjustmentModal,
+    handleAdjustmentPreviewChange,
+    handleCloseAdjustmentModal,
     handleApplyAdjustment,
     handleOpenLayerStylesModal,
     handleApplyLayerStyles,

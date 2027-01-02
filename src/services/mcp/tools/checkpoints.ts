@@ -3,6 +3,7 @@
  * outlives the tab and the app. Restoring opens another copy, so the restore point never changes.
  */
 import { sanitizeDocumentStem } from '../../../utils/saveManager/fileNameUtils';
+import { recoveryService } from '../../recoveryService';
 import { objectSchema, type JsonSchema } from '../mcpSchema';
 import { ToolError, textResult, type McpTool } from '../mcpToolKit';
 import { requireIdle } from './commitGuard';
@@ -29,6 +30,8 @@ export const checkpointTools: McpTool[] = [
       if (/[/\\]/.test(wanted)) throw new ToolError('name is a name, not a path.');
       if (!sanitizeDocumentStem(wanted, '')) throw new ToolError('Give a name with letters or digits.');
       const saved = await adapter.groups.files.saveCopy(ctx.docId, 'ink', PREFIX + wanted);
+      // The recovery snapshot of the open canvas is due now too.
+      void recoveryService.checkpointIfSafe(ctx.docId);
       const file = saved.path.split(/[/\\]/).pop()!;
       const made = restorePointName(file) ?? wanted;
       return textResult(`Made restore point "${made}".`, { name: made, path: saved.path });
@@ -66,6 +69,3 @@ export const checkpointTools: McpTool[] = [
     },
   },
 ];
-
-export const checkpointGuide =
-  'RESTORE POINTS: before a large or risky change, call checkpoint_create. checkpoint_restore opens a new copy of a restore point in its own tab and leaves the current tab as it is.';

@@ -10,6 +10,7 @@ export const JA_MENU: TranslationDictionary = {
   // File menu
   'New...': '新規...',
   'Import Brush (.inkb, .sut)...': 'ブラシを読み込み (.inkb, .sut)...',
+  'Import Brush (.inkb, .sut, .abr)...': 'ブラシを読み込み (.inkb, .sut, .abr)...',
   'Importing Brush: {name}...': 'ブラシ「{name}」を読み込み中...',
   'Imported brush "{name}"': 'ブラシ「{name}」を読み込みました',
   'Failed to import brush file.': 'ブラシファイルの読み込みに失敗しました。',
@@ -214,6 +215,7 @@ export const JA_MENU: TranslationDictionary = {
   'Tool Property': 'ツールプロパティ',
   'Brush Size': 'ブラシサイズ',
   'Navigator': 'ナビゲーター',
+  'Second View': 'サブビュー（第二表示）',
   'References': 'リファレンス',
   'Info': '情報',
   'Color Wheel': 'カラーサークル',
@@ -598,4 +600,11 @@ export const JA_MENU: TranslationDictionary = {
   'Rotate the active layer (or selection) 90° counter-clockwise': 'レイヤー（または選択範囲）を90°左回転',
   'Fill the selection (or the whole layer) with the main color': '選択範囲（またはレイヤー全体）をメインカラーで塗りつぶし',
   'Crop the canvas to the bounds of the current selection': '選択範囲の外接矩形でキャンバスをトリミング',
+  'Hue/Saturation...': '色相・彩度...',
+  'Posterize...': 'ポスタリゼーション...',
+  'Invert...': '階調の反転...',
+  'Threshold...': '二値化...',
+  'Mask from Layer Below': '下のレイヤーからマスクを作成',
+  'Mask from Selection': '選択範囲からマスクを作成',
+  'Apply Mask': 'マスクをレイヤーに適用',
 };

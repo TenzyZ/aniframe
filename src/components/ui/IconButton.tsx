@@ -15,14 +15,14 @@ export interface IconButtonProps
 }
 
 const SQUARE_SIZE_CLASSES: Record<IconButtonSize, string> = {
-  xs: 'w-5 h-5 text-[10px]',
+  xs: 'w-6 h-6 text-[10px]',
   sm: 'w-[var(--ui-control-height)] h-[var(--ui-control-height)] text-[11px]',
   md: 'w-7 h-7 text-[11px]',
 };
 
 const LABELED_SIZE_CLASSES: Record<IconButtonSize, string> = {
-  xs: 'h-5 px-1.5 gap-1 text-[10px]',
-  sm: 'h-[var(--ui-control-height)] px-2 gap-1 text-[10.5px]',
+  xs: 'h-6 px-1.5 gap-1 text-[10px]',
+  sm: 'h-[var(--ui-control-height)] px-2 gap-1 text-[11px]',
   md: 'h-7 px-2.5 gap-1.5 text-[11px]',
 };
 
@@ -73,7 +73,7 @@ const IconButtonInner: React.FC<IconButtonProps> = ({
       aria-pressed={ariaPressed !== undefined ? ariaPressed : active}
       data-testid={dataTestId}
       data-active={active ? 'true' : undefined}
-      className={`ui-icon-stroke inline-flex items-center justify-center shrink-0 rounded-ui-xs border transition-colors select-none focus:outline-none focus-visible:border-ui-focus ${sizeClass} ${toneClass} ${className}`}
+      className={`ui-icon-stroke inline-flex items-center justify-center shrink-0 rounded-ui-xs border transition-colors select-none focus-visible:border-ui-focus ${sizeClass} ${toneClass} ${className}`}
     >
       {icon && <span className="shrink-0 flex items-center justify-center">{icon}</span>}
       {hasLabel && <span className="truncate leading-none">{label}</span>}

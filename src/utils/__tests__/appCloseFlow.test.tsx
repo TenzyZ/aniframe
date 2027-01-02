@@ -23,6 +23,7 @@ import {
   SaveDocumentResult,
 } from '../appCloseFlow';
 import { CloseConfirmModal } from '../../components/CloseConfirmModal';
+import { recoveryService } from '../../services/recoveryService';
 
 interface MiniNode {
   nodeType: number;
@@ -481,7 +482,7 @@ describe('App Close Confirmation & Multi-Canvas Save Flow', () => {
     expect(onFinalizeClose).toHaveBeenCalledTimes(1);
   });
 
-  it('finalizeAppClose flushes settings, closes all recovery sessions, and destroys Tauri window', async () => {
+  it('finalizeAppClose flushes settings, closes saved sessions, keeps unsaved ones, and destroys Tauri window', async () => {
     documentStoreActions.setDocuments([
       makeDoc('doc-a', 'A', true),
       makeDoc('doc-b', 'B', false),
@@ -490,20 +491,118 @@ describe('App Close Confirmation & Multi-Canvas Save Flow', () => {
     const flushBrushSettings = vi.fn();
     const closeRecoverySession = vi.fn(async () => {});
     const destroyTauriWindow = vi.fn(async () => {});
+    const retainRecoverySession = vi.fn(async () => {});
 
     await finalizeAppClose({
       isTauri: () => true,
       flushBrushSettings,
       closeRecoverySession,
+      retainRecoverySession,
       destroyTauriWindow,
     });
 
     expect(flushBrushSettings).toHaveBeenCalledTimes(1);
-    expect(closeRecoverySession).toHaveBeenCalledTimes(2);
-    expect(closeRecoverySession).toHaveBeenCalledWith('doc-a');
-    expect(closeRecoverySession).toHaveBeenCalledWith('doc-b');
+    expect(retainRecoverySession.mock.calls).toEqual([['doc-a']]);
+    expect(closeRecoverySession.mock.calls).toEqual([['doc-a'], ['doc-b']]);
     expect(destroyTauriWindow).toHaveBeenCalledTimes(1);
     expect(isFinalizingAppClose()).toBe(true);
+  });
+
+  it('stays open, closing nothing, when one unsaved canvas cannot be kept, and closes on retry', async () => {
+    documentStoreActions.setDocuments([
+      makeDoc('doc-a', 'A', true),
+      makeDoc('doc-b', 'B', true),
+      makeDoc('doc-c', 'C', false),
+    ]);
+    uiStoreActions.setAppClosePrompt({ ...computeInitialClosePromptState(['doc-a', 'doc-b']), isBusy: false });
+    const showToast = vi.spyOn(uiStoreActions, 'showToast');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let full = true;
+    const deps = {
+      isTauri: () => true,
+      flushBrushSettings: vi.fn(),
+      closeRecoverySession: vi.fn(async () => {}),
+      closeTimelapseSession: vi.fn(async () => {}),
+      retainRecoverySession: vi.fn(async (id: string) => {
+        if (full && id === 'doc-b') throw new Error('disk full');
+      }),
+      destroyTauriWindow: vi.fn(async () => {}),
+    };
+
+    await finalizeAppClose(deps);
+
+    expect(deps.destroyTauriWindow).not.toHaveBeenCalled();
+    expect(deps.closeRecoverySession).not.toHaveBeenCalled();
+    expect(deps.closeTimelapseSession).not.toHaveBeenCalled();
+    expect(isFinalizingAppClose()).toBe(false);
+    expect(useUiStore.getState().appClosePrompt).toMatchObject({ isOpen: true, isBusy: false });
+    expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('nothing was closed'));
+
+    full = false;
+    await finalizeAppClose(deps);
+    expect(deps.destroyTauriWindow).toHaveBeenCalledTimes(1);
+    expect(deps.closeRecoverySession).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves no copy of a still open canvas behind, however often closing fails', async () => {
+    documentStoreActions.setDocuments([makeDoc('doc-a', 'A', true), makeDoc('doc-b', 'B', true)]);
+    const copies = new Set(['closed-1-doc-a']);
+    let made = 1;
+    let full = true;
+    vi.spyOn(recoveryService, 'retainSession').mockImplementation(async (id) => {
+      if (full && id === 'doc-b') throw new Error('disk full');
+      const copy = `closed-${++made}-${id}`;
+      copies.add(copy);
+      return copy;
+    });
+    vi.spyOn(recoveryService, 'discardCrashedSession').mockImplementation(async (id) => void copies.delete(id));
+    vi.spyOn(recoveryService, 'closeSession').mockResolvedValue(undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const destroyTauriWindow = vi.fn(async () => {});
+    const attempt = () => finalizeAppClose({ isTauri: () => true, destroyTauriWindow });
+
+    await attempt();
+    await attempt();
+    // The copy from an earlier close stays.
+    expect([...copies]).toEqual(['closed-1-doc-a']);
+    expect(destroyTauriWindow).not.toHaveBeenCalled();
+
+    full = false;
+    await attempt();
+    expect(destroyTauriWindow).toHaveBeenCalledTimes(1);
+    expect([...copies].map((copy) => copy.replace(/^closed-\d+-/, ''))).toEqual(['doc-a', 'doc-a', 'doc-b']);
+  });
+
+  it('keeps the close dialog usable after Do Not Save fails to keep the canvas', async () => {
+    documentStoreActions.setDocuments([makeDoc('doc-a', 'A', true)]);
+    const retain = vi.spyOn(recoveryService, 'retainSession').mockRejectedValueOnce(new Error('disk full'));
+    vi.spyOn(recoveryService, 'closeSession').mockResolvedValue(undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const destroyTauriWindow = vi.fn(async () => {});
+    uiStoreActions.setAppClosePrompt(computeInitialClosePromptState(['doc-a']));
+
+    await act(async () => {
+      root = createRoot(container as unknown as Element);
+      root.render(
+        <CloseConfirmModal
+          onSaveDocumentById={async () => 'saved'}
+          onFinalizeClose={() => finalizeAppClose({ isTauri: () => true, destroyTauriWindow })}
+        />
+      );
+    });
+    const doNotSave = () =>
+      act(async () => {
+        clickButtonByText(container!, 'Do Not Save');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+    await doNotSave();
+    expect(destroyTauriWindow).not.toHaveBeenCalled();
+    expect(useUiStore.getState().appClosePrompt).toMatchObject({ isOpen: true, isBusy: false });
+
+    retain.mockResolvedValue(null);
+    await doNotSave();
+    expect(destroyTauriWindow).toHaveBeenCalledTimes(1);
   });
 
   it('supports "Don\'t show this message again" to skip future clean app-close confirmations while still prompting for unsaved canvases', async () => {

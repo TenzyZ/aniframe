@@ -338,6 +338,7 @@ fn test_paste_and_move_selection_undo_atomically_without_orphan_layers() {
         height: 8,
         rgba: blue.clone(),
         source_layer_name: "Layer 1".to_string(),
+        from_picture: false,
     };
     paste_selection(&mut doc, &clip, "pasted-1".to_string(), None).unwrap();
     assert_eq!(doc.layers.len(), initial_count + 1);

@@ -34,6 +34,7 @@ pub enum WandReferMode {
     Active,
     All,
     Reference,
+    Selected,
 }
 
 /// Compact JSON metadata snapshot sent to React (ZERO full-resolution mask buffers!).
@@ -99,6 +100,8 @@ pub struct SelectionClipboard {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub source_layer_name: String,
+    /// Taken from an imported picture, so the layer it is pasted on is one too.
+    pub from_picture: bool,
 }
 
 /// Sparse `256×256` `R8Unorm` selection mask stored directly on a Rust [`Document`].

@@ -36,7 +36,7 @@ import {
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
-  importBrushFile,
+  importBrushPackFile,
 } from '../utils/inkbBrushFormat';
 import { BrushStudioScratchpad } from './brushStudio/BrushStudioScratchpad';
 import {
@@ -226,9 +226,25 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
 
   const handleImportInkb = async (file: File) => {
     try {
-      const parsed = await importBrushFile(file);
+      const res = await importBrushPackFile(file);
+      const parsed = res.brushes[0];
       saveActivePresetId(parsed.id);
-      if (parsed.importWarnings && parsed.importWarnings.length > 0) {
+      if (res.groupName) {
+        const totalWarnings =
+          res.brushes.reduce((sum, b) => sum + (b.importWarnings?.length ?? 0), 0);
+        showToast?.(
+          totalWarnings > 0
+            ? t('Imported {count} brushes into "{group}" ({warnings} notices — check Brush Studio)', {
+                count: res.brushes.length,
+                group: res.groupName,
+                warnings: totalWarnings,
+              })
+            : t('Imported {count} brushes into "{group}"', {
+                count: res.brushes.length,
+                group: res.groupName,
+              })
+        );
+      } else if (parsed.importWarnings && parsed.importWarnings.length > 0) {
         const count = parsed.importWarnings.length;
         showToast?.(
           count === 1

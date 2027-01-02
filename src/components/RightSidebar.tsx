@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { VectorStrokePanel } from './VectorStrokePanel';
 import {
+  AdjustmentLayerType,
   HistoryItemMeta,
   LayerColorLabel,
   LayerItem,
@@ -79,12 +80,14 @@ import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { acquireWorkspaceInteractionLock } from '../utils/workspacePointerGuard';
 import { positionContextMenu } from '../utils/contextMenuPosition';
 import {
+  useDocumentStore,
   useToolStore,
   toolStoreActions,
   useUiStore,
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
+import { getUnassignedCelIds } from '../utils/animationEngine';
 import type { LayerThumbSize } from '../types/appearance';
 import {
   HairlineTabs,
@@ -216,7 +219,7 @@ export interface RightSidebarProps {
   onToggleMaskLinked?: (layerId: string) => void;
   onOpenAdjustmentModal?: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentLayerType
   ) => void;
   onOpenLayerStylesModal?: (layerId: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
@@ -847,6 +850,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   );
   const density = useUiStore((s) => s.appSettings.appearance.density ?? 'balanced');
   const layerActionBarPosition = useWorkspaceStore((s) => s.layerActionBarPosition);
+  const activeAnimationTimeline = useDocumentStore((s) => {
+    const animation = s.documents.find((d) => d.id === s.activeDocumentId)?.animation;
+    return animation !== undefined ? animation : s.animationTimeline;
+  });
+  const unassignedCelIdSet = useMemo(
+    () => new Set(activeAnimationTimeline ? getUnassignedCelIds(activeAnimationTimeline) : []),
+    [activeAnimationTimeline]
+  );
   const thumbMetrics = LAYER_THUMB_METRICS[layerThumbSize] ?? LAYER_THUMB_METRICS.standard;
 
   const activeLayer = hasOpenDocument ? layers.find((l) => l.id === activeLayerId) || layers[0] : undefined;
@@ -877,7 +888,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         activeLayer.maskEnabled !== undefined ||
         activeLayer.maskThumbnailUrl)
   );
-  const activeLayerCanHaveMask = Boolean(activeLayer && !isFolderLikeLayer(activeLayer));
+  const activeLayerCanHaveMask = Boolean(activeLayer);
+  const activeLayerCanAlphaLock = Boolean(activeLayer && !isFolderLikeLayer(activeLayer));
   const activeLayerCanHaveStyles = Boolean(
     activeLayer && !isFolderLikeLayer(activeLayer) && activeLayer.type !== 'adjustment'
   );
@@ -1464,11 +1476,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         {isFolder ? (
           <button
             type="button"
+            aria-label={layer.collapsed ? t('Expand folder') : t('Collapse folder')}
+            title={layer.collapsed ? t('Expand folder') : t('Collapse folder')}
+            aria-expanded={!layer.collapsed}
             onClick={(e) => {
               e.stopPropagation();
               onToggleCollapse(layer.id);
             }}
-            className="flex items-center gap-1 text-ui-icon-muted hover:text-ui-primary shrink-0 cursor-pointer"
+            className="h-6 px-0.5 flex items-center gap-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover shrink-0 cursor-pointer transition-colors"
           >
             {layer.collapsed ? (
               <ChevronRight className="w-3 h-3" />
@@ -1710,7 +1725,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                 {layer.name}
               </span>
               {showSubMeta && (
-                <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">
+                <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">
                   {blendLabel} · {opacityPct}%
                 </span>
               )}
@@ -1719,7 +1734,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         </div>
 
         {/* Compact Metadata Badges */}
-        <div className="flex items-center gap-1 shrink-0 text-[9px] font-ui-mono tabular-nums text-ui-muted">
+        <div className="flex items-center gap-1 shrink-0 text-[10px] font-ui-mono tabular-nums text-ui-muted">
           {isBackgroundLayerId(layer.id) && onSetBackgroundColor && (
             <button
               type="button"
@@ -1753,6 +1768,15 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   : { backgroundColor: layer.backgroundColor || '#ffffff' }
               }
             />
+          )}
+          {unassignedCelIdSet.has(layer.id) && (
+            <span
+              data-testid={`layer-unassigned-badge-${layer.id}`}
+              title={t('Unassigned animation drawing (hidden until assigned to a frame)')}
+              className="px-1 py-px rounded-ui-xs bg-ui-control border border-ui-subtle text-[10px] text-ui-muted"
+            >
+              {t('Unassigned')}
+            </span>
           )}
           {layer.alphaLocked && (
             <span title={t('Alpha Locked')} className="text-ui-accent/85 flex items-center">
@@ -1790,7 +1814,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     thumbMetrics, layerThumbSize, activeEditTarget, onSelectEditTarget, onSelectLayer,
     onToggleLayerSelection, onOpenAdjustmentModal, onEditVectorLayer, startRename,
     onSoloLayer, onToggleVisibility, startEyeSwipe, applyEyeSwipeToLayer, onToggleCollapse,
-    onSetBackgroundColor, editingLayerId, editingName, finishRename,
+    onSetBackgroundColor, editingLayerId, editingName, finishRename, unassignedCelIdSet,
   ]);
 
   const layerActionBarNode = (
@@ -1845,11 +1869,13 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               }
             }}
             title={
-              activeLayerHasMask
-                ? activeLayer?.maskEnabled === false
-                  ? t('Enable Layer Mask')
-                  : t('Toggle Layer Mask')
-                : t('Add Layer Mask')
+              !activeLayerCanHaveMask
+                ? t('Add Layer Mask')
+                : activeLayerHasMask
+                  ? activeLayer?.maskEnabled === false
+                    ? t('Enable Layer Mask')
+                    : t('Toggle Layer Mask')
+                  : t('Add Layer Mask')
             }
             icon={<LayerMaskIcon className="w-3 h-3" />}
           />
@@ -1867,7 +1893,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
             size="xs"
             disabled={!activeLayerCanHaveStyles}
             onClick={() => activeLayer && onOpenLayerStylesModal(activeLayer.id)}
-            title={t('Layer Styles (fx)')}
+            title={
+              !activeLayerCanHaveStyles
+                ? t('Layer styles are not available on folders or adjustment layers')
+                : t('Layer Styles (fx)')
+            }
             label="fx"
             className="px-1 font-ui-mono"
           />
@@ -2003,7 +2033,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
           )}
 
           {effectiveTab === 'layers' && hasOpenDocument && !isDockedSingle && (
-            <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted px-1">
+            <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted px-1">
               {filterResult.isActive ? `${filterResult.matchCount}/${layers.length}` : layers.length}
             </span>
           )}
@@ -2305,7 +2335,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                             icon={<ClipToLayerIcon />}
                           />
                         )}
-                        {activeLayerCanHaveMask && (
+                        {activeLayerCanAlphaLock && (
                           <IconButton
                             size="xs"
                             active={Boolean(activeLayer.alphaLocked)}
@@ -2555,7 +2585,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                             setLayerFilter((prev) => ({ ...prev, colorLabel: 'all' }))
                           }
                           title={t('All Color Labels')}
-                          className={`h-4 px-1 rounded-ui-xs text-[9px] cursor-pointer transition-colors ${
+                          className={`h-5 px-1.5 rounded-ui-xs text-[10px] cursor-pointer transition-colors ${
                             layerFilter.colorLabel === 'all'
                               ? 'bg-ui-accent-subtle text-ui-accent font-medium'
                               : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
@@ -2637,7 +2667,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                             type="button"
                             data-testid="layer-filter-reset"
                             onClick={resetLayerFilter}
-                            className="h-5 px-1.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[9.5px] text-ui-secondary hover:text-ui-primary shrink-0 cursor-pointer transition-colors"
+                            className="h-5 px-1.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary shrink-0 cursor-pointer transition-colors"
                           >
                             {t('Reset')}
                           </button>
@@ -2964,7 +2994,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                     handleAddLayerTintSwatch(currentMainTint, currentSubTint)
                                   }
                                   title={t('Add current colors as swatch')}
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[9.5px] text-ui-secondary hover:text-ui-primary disabled:opacity-45 disabled:cursor-default transition-colors cursor-pointer"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary disabled:opacity-45 disabled:cursor-default transition-colors cursor-pointer"
                                 >
                                   <Plus className="w-2.5 h-2.5" />
                                   <span>{t('Add')}</span>
@@ -3076,7 +3106,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                       />
                     )}
                     <span className="truncate">{td(item.label)}</span>
-                    <span className="text-[9px] font-ui-mono tabular-nums text-ui-muted shrink-0">
+                    <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted shrink-0">
                       {item.timeFormatted}
                     </span>
                   </button>
@@ -3182,7 +3212,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   <span>
                     {soloLayerId === targetLayer.id ? t('Exit Solo Mode') : t('Solo / Isolate Layer')}
                   </span>
-                  <span className="text-[9px] text-ui-muted font-ui-mono">{t('Alt+Eye')}</span>
+                  <span className="text-[10px] text-ui-muted font-ui-mono">{t('Alt+Eye')}</span>
                 </button>
               )}
 
@@ -3216,57 +3246,67 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
               <div className="my-0.5 border-t border-ui-subtle" />
 
-              {!isFolderLikeLayer(targetLayer) && (
-                <>
-                  {!hasMask ? (
+              <>
+                {!hasMask ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAddLayerMask?.(targetLayer.id);
+                      setContextMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
+                  >
+                    {t('Add Layer Mask')}
+                  </button>
+                ) : (
+                  <>
                     <button
                       type="button"
                       onClick={() => {
-                        onAddLayerMask?.(targetLayer.id);
+                        onToggleLayerMask?.(targetLayer.id);
                         setContextMenu(null);
                       }}
                       className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                     >
-                      {t('Add Layer Mask')}
+                      {targetLayer.maskEnabled === false ? t('Enable Mask') : t('Disable Mask')}
                     </button>
-                  ) : (
-                    <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleMaskLinked?.(targetLayer.id);
+                        setContextMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover flex items-center justify-between cursor-pointer"
+                    >
+                      <span>{targetLayer.maskLinked === false ? t('Link Mask') : t('Unlink Mask')}</span>
+                      <Link2 className="w-3 h-3 text-ui-icon-muted" />
+                    </button>
+                    {targetLayer.type === 'raster' && (
                       <button
                         type="button"
                         onClick={() => {
-                          onToggleLayerMask?.(targetLayer.id);
+                          onRemoveLayerMask?.(targetLayer.id, true);
                           setContextMenu(null);
                         }}
                         className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                       >
-                        {targetLayer.maskEnabled === false ? t('Enable Mask') : t('Disable Mask')}
+                        {t('Apply Mask')}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onToggleMaskLinked?.(targetLayer.id);
-                          setContextMenu(null);
-                        }}
-                        className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover flex items-center justify-between cursor-pointer"
-                      >
-                        <span>{targetLayer.maskLinked === false ? t('Link Mask') : t('Unlink Mask')}</span>
-                        <Link2 className="w-3 h-3 text-ui-icon-muted" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRemoveLayerMask?.(targetLayer.id);
-                          setContextMenu(null);
-                        }}
-                        className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-danger cursor-pointer"
-                      >
-                        {t('Delete Mask')}
-                      </button>
-                    </>
-                  )}
-                  <div className="my-0.5 border-t border-ui-subtle" />
-                </>
-              )}
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRemoveLayerMask?.(targetLayer.id);
+                        setContextMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-danger cursor-pointer"
+                    >
+                      {t('Delete Mask')}
+                    </button>
+                  </>
+                )}
+                <div className="my-0.5 border-t border-ui-subtle" />
+              </>
 
               {isAdj && (
                 <button
@@ -3299,7 +3339,17 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
               {onOpenAdjustmentModal && (
                 <>
-                  {(['curves', 'levels', 'gradient-map', 'color-balance'] as const).map((adjType) => (
+                  {([
+                    'curves',
+                    'levels',
+                    'brightness-contrast',
+                    'hue-saturation',
+                    'color-balance',
+                    'gradient-map',
+                    'posterize',
+                    'invert',
+                    'threshold',
+                  ] as const).map((adjType) => (
                     <button
                       key={adjType}
                       type="button"
@@ -3371,7 +3421,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                       className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <span>{t('Select Layer Pixels')}</span>
-                      <span className="text-[9px] text-ui-muted font-ui-mono">{t('Ctrl+Click')}</span>
+                      <span className="text-[10px] text-ui-muted font-ui-mono">{t('Ctrl+Click')}</span>
                     </button>
                   )}
                   {onToggleClipping && (

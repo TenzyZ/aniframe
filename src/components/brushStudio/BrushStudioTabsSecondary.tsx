@@ -689,7 +689,9 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
       {bs.importWarnings && bs.importWarnings.length > 0 && (
         <div className="p-2.5 bg-ui-warning/10 border-b border-ui-warning/30 space-y-1.5">
           <div className="text-[11px] font-medium text-ui-warning tabular-nums">
-            {t('CSP Import Notices ({count})', { count: bs.importWarnings.length })}
+            {bs.preset?.startsWith('abr-')
+              ? t('Import Notices ({count})', { count: bs.importWarnings.length })
+              : t('CSP Import Notices ({count})', { count: bs.importWarnings.length })}
           </div>
           <ul className="pl-4 list-disc space-y-1 text-[10.5px] leading-snug text-ui-primary">
             {bs.importWarnings.map((w, idx) => (
@@ -782,7 +784,7 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
           <input
             ref={importRef}
             type="file"
-            accept=".inkb,.sut"
+            accept=".inkb,.sut,.abr"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

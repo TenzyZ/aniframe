@@ -324,6 +324,7 @@ pub fn hydrate_assembled_document(
             .into_par_iter()
             .map(|al| {
             let is_folder = al.layer_type == "folder";
+            let is_adjustment = al.layer_type == "adjustment";
             let expr = parse_expression_color_str(al.expression_color.as_deref());
             // Always store hydrated raster tiles in lossless Color32Bit RGBA8 so Grayscale
             // black ink (`[0,0,0,a]`), anti-aliased alpha, and Monochrome white ink (`[255,255,255,a]`)
@@ -336,6 +337,11 @@ pub fn hydrate_assembled_document(
             } else {
                 LayerNodeMeta::new_raster(al.id.clone(), al.name.clone())
             };
+            if is_adjustment {
+                meta.layer_type = LayerType::Adjustment;
+                meta.adjustment_data = al.adjustment_data.clone();
+            }
+            meta.styles = al.styles.clone();
             meta.visible = al.visible;
             meta.opacity = al.opacity.clamp(0.0, 1.0);
             meta.blend_mode = parse_blend_mode_str(&al.blend_mode);
@@ -353,7 +359,7 @@ pub fn hydrate_assembled_document(
 
             let mut grid = SparseLayerGrid::new(tile_fmt);
 
-            if !is_folder {
+            if !is_folder && !is_adjustment {
                 if let Some(ref hex) = al.solid_fill_hex {
                     if let Some(rgba) = parse_hex_rgba8(hex) {
                         grid.fill_solid_layer(dims.width, dims.height, rgba);
@@ -568,6 +574,7 @@ pub fn open_document_from_bytes(
                 meta: LayerNodeMeta::new_raster(format!("layer-img-{}", doc_id), stem.clone()),
                 grid: img_grid,
             };
+            img_node.meta.is_picture = Some(true);
             img_node.meta.thumbnail_url = render_layer_thumb_url(&img_node, dims.width, dims.height, None);
 
             let mut bg_grid = SparseLayerGrid::new(TileFormat::Color32Bit);
@@ -1150,6 +1157,31 @@ pub fn merge_visible_to_new_layer(
         let before_layers: Vec<LayerNodeMeta> =
             doc.layers.iter().map(|l| l.meta.clone()).collect();
         let before_active = doc.active_layer_id.clone();
+        let has_visible_picture = doc.layers.iter().any(|l| {
+            if l.meta.is_picture != Some(true) || !l.meta.visible || l.meta.opacity <= 0.001 {
+                return false;
+            }
+            let mut cur_parent = l.meta.parent_id.as_deref();
+            let mut depth = 0usize;
+            while let Some(pid) = cur_parent {
+                if depth > 64 {
+                    break;
+                }
+                depth += 1;
+                if let Some(parent) = doc.layer(pid) {
+                    if !parent.meta.visible || parent.meta.opacity <= 0.001 {
+                        return false;
+                    }
+                    cur_parent = parent.meta.parent_id.as_deref();
+                } else {
+                    break;
+                }
+            }
+            true
+        });
+        if has_visible_picture {
+            meta.is_picture = Some(true);
+        }
         doc.add_layer(meta, Some(0), true, false);
         let mut after_grids = Vec::new();
         if let Some(node) = doc.layer_mut(&new_layer_id) {
@@ -1193,6 +1225,47 @@ pub fn add_mask(
             .get_document_mut(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
         doc.add_layer_mask(layer_id, default_value, record_history)?;
+        doc.snapshot_meta()
+    };
+    native_engine::sync_active_document();
+    Ok(snap)
+}
+
+pub fn add_mask_from_layer(
+    doc_id: &str,
+    layer_id: &str,
+    source_layer_id: &str,
+    record_history: bool,
+) -> Result<DocumentMetaSnapshot, String> {
+    native_engine::barrier_flush_active_stroke(true)?;
+    let docs = documents_handle();
+    let snap = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        doc.add_layer_mask_from_layer(layer_id, source_layer_id, record_history, Some(scratch.as_ref()))?;
+        doc.snapshot_meta()
+    };
+    native_engine::sync_active_document();
+    Ok(snap)
+}
+
+pub fn add_mask_from_selection(
+    doc_id: &str,
+    layer_id: &str,
+    record_history: bool,
+) -> Result<DocumentMetaSnapshot, String> {
+    native_engine::barrier_flush_active_stroke(true)?;
+    let docs = documents_handle();
+    let snap = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        doc.add_layer_mask_from_selection(layer_id, record_history, Some(scratch.as_ref()))?;
         doc.snapshot_meta()
     };
     native_engine::sync_active_document();
@@ -1968,6 +2041,7 @@ pub fn import_image_as_layer(
             doc.layers.iter().map(|l| l.meta.clone()).collect();
         let before_active = doc.active_layer_id.clone();
         let mut meta = LayerNodeMeta::new_raster(layer_id.clone(), name.clone());
+        meta.is_picture = Some(true);
         meta.parent_id = placement.parent_id;
         if let Some(opacity) = placement.opacity {
             meta.opacity = opacity.clamp(0.0, 1.0);
@@ -2755,6 +2829,8 @@ mod tests {
                     layer_color_enabled: Some(true),
                     layer_color: Some("#4090ff".to_string()),
                     layer_sub_color: Some("#ffffff".to_string()),
+                    adjustment_data: None,
+                    styles: None,
                     tiles: vec![RawTile {
                         tx: 0,
                         ty: 0,
@@ -2781,6 +2857,8 @@ mod tests {
                     layer_color_enabled: None,
                     layer_color: None,
                     layer_sub_color: None,
+                    adjustment_data: None,
+                    styles: None,
                     tiles: vec![RawTile {
                         tx: 0,
                         ty: 0,
@@ -2816,5 +2894,67 @@ mod tests {
             .unwrap();
         assert_eq!(&px_mono[0..4], &[0, 0, 0, 255]);
         assert_eq!(&px_mono[4..8], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn import_image_as_layer_marks_picture_and_merge_visible_propagates() {
+        let id = "doc-picture-import-test";
+        let docs = documents_handle();
+        docs.write().create_document(
+            id,
+            "Pictures",
+            CanvasDimensions { width: 16, height: 16, dpi: 72 },
+            CanvasColorMode::Color,
+            "transparent",
+            60.0,
+        );
+
+        let png = encode_rgba8_to_png(2, 2, &[255, 0, 0, 255].repeat(4)).unwrap();
+        let (snap, _) = import_image_as_layer(
+            id,
+            "imported-pic".into(),
+            "Ref".into(),
+            &png,
+            true,
+            ImportPlacement::default(),
+        )
+        .unwrap();
+        let imported = snap.layers.iter().find(|l| l.id == "imported-pic").unwrap();
+        assert_eq!(imported.is_picture, Some(true));
+
+        // Merging visible layers while the picture is visible produces a picture layer.
+        let (merged_pic, _) =
+            merge_visible_to_new_layer(id, "merged-with-pic".into(), "Merged".into()).unwrap();
+        let merged_pic_layer = merged_pic
+            .unwrap()
+            .layers
+            .into_iter()
+            .find(|l| l.id == "merged-with-pic")
+            .unwrap();
+        assert_eq!(merged_pic_layer.is_picture, Some(true));
+
+        // Hide the picture layers, paint on a drawn layer, and merge visible -> unflagged.
+        {
+            let mut mgr = docs.write();
+            let doc = mgr.get_document_mut(id).unwrap();
+            doc.layer_mut("imported-pic").unwrap().meta.visible = false;
+            doc.layer_mut("merged-with-pic").unwrap().meta.visible = false;
+            doc.layer_mut(&format!("layer-1-{id}"))
+                .unwrap()
+                .grid
+                .write_rgba8_rect(&[0, 255, 0, 255], RectI32::new(0, 0, 1, 1), 128, None)
+                .unwrap();
+        }
+        let (merged_clean, _) =
+            merge_visible_to_new_layer(id, "merged-clean".into(), "Merged Clean".into()).unwrap();
+        let merged_clean_layer = merged_clean
+            .unwrap()
+            .layers
+            .into_iter()
+            .find(|l| l.id == "merged-clean")
+            .unwrap();
+        assert_eq!(merged_clean_layer.is_picture, None);
+
+        docs.write().close_document(id);
     }
 }

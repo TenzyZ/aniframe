@@ -15,6 +15,7 @@ export interface Studio3DSurfaceUniforms {
   uCelSteps: { value: number };
   uCelSoftness: { value: number };
   uCelShadowColor: { value: THREE.Color };
+  uExactColors: { value: number };
 }
 
 export function createStudio3DSurfaceUniforms(): Studio3DSurfaceUniforms {
@@ -32,6 +33,7 @@ export function createStudio3DSurfaceUniforms(): Studio3DSurfaceUniforms {
     uCelSteps: { value: 2.0 },
     uCelSoftness: { value: 0.04 },
     uCelShadowColor: { value: new THREE.Color('#8f8ba5') },
+    uExactColors: { value: 0.0 },
   };
 }
 
@@ -65,8 +67,9 @@ export function syncStudio3DSurfaceMaterial(
   uniforms.uRimPower.value = lighting.rim.power;
   uniforms.uCelEnabled.value = effective.celEnabled ? 1.0 : 0.0;
   uniforms.uCelSteps.value = Math.max(2, Math.min(5, Math.round(effective.celSteps)));
-  uniforms.uCelSoftness.value = Math.max(0.008, Math.min(0.35, effective.celSoftness));
+  uniforms.uCelSoftness.value = Math.max(0.0, Math.min(0.35, effective.celSoftness));
   uniforms.uCelShadowColor.value.set(effective.celShadowColor);
+  uniforms.uExactColors.value = effective.exactColors ? 1.0 : 0.0;
 }
 
 /**
@@ -91,7 +94,7 @@ export function createStudio3DSurfaceMaterial(
     envMapIntensity: 0.35,
   });
 
-  mat.customProgramCacheKey = () => 'studio3d-pbr-sss-cel-v2';
+  mat.customProgramCacheKey = () => 'studio3d-pbr-sss-cel-v3';
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
 
@@ -124,7 +127,8 @@ export function createStudio3DSurfaceMaterial(
         uniform float uCelEnabled;
         uniform float uCelSteps;
         uniform float uCelSoftness;
-        uniform vec3 uCelShadowColor;`
+        uniform vec3 uCelShadowColor;
+        uniform float uExactColors;`
       )
       .replace(
         '#include <opaque_fragment>',
@@ -146,22 +150,33 @@ export function createStudio3DSurfaceMaterial(
               float fi = float( i );
               if ( fi <= bands ) {
                 float threshold = ( fi - 0.5 ) / steps;
-                quantized += smoothstep( threshold - uCelSoftness, threshold + uCelSoftness, n );
+                quantized += uCelSoftness <= 0.0001
+                  ? step( threshold, n )
+                  : smoothstep( threshold - uCelSoftness, threshold + uCelSoftness, n );
               }
             }
             quantized /= bands;
 
-            // Preserve tint of strongest direct lights without overblowing white highlights
-            vec3 lightTint = directLum > 0.004
-              ? clamp( reflectedLight.directDiffuse / max( directLum, 0.004 ), 0.5, 1.6 )
-              : vec3( 1.0 );
-            vec3 litCol = diffuseColor.rgb * mix( vec3( 1.0 ), lightTint, 0.55 ) * 0.96;
-            vec3 shdCol = uCelShadowColor * mix( vec3( 1.0 ), diffuseColor.rgb, 0.28 );
+            vec3 litCol;
+            vec3 shdCol;
+            if ( uExactColors > 0.5 ) {
+              litCol = diffuseColor.rgb;
+              shdCol = uCelShadowColor;
+            } else {
+              // Preserve tint of strongest direct lights without overblowing white highlights
+              vec3 lightTint = directLum > 0.004
+                ? clamp( reflectedLight.directDiffuse / max( directLum, 0.004 ), 0.5, 1.6 )
+                : vec3( 1.0 );
+              litCol = diffuseColor.rgb * mix( vec3( 1.0 ), lightTint, 0.55 ) * 0.96;
+              shdCol = uCelShadowColor * mix( vec3( 1.0 ), diffuseColor.rgb, 0.28 );
+            }
             outgoingLight = mix( shdCol, litCol, quantized );
 
             // Optional crisp cel rim highlight
-            float celRim = smoothstep( 0.65, 0.78, pow( max( 0.0001, 1.0 - nDotV ), max( 1.5, uRimPower ) ) );
-            outgoingLight += uRimColor * celRim * uRimIntensity * 0.45;
+            if ( uRimIntensity > 0.0001 ) {
+              float celRim = smoothstep( 0.65, 0.78, pow( max( 0.0001, 1.0 - nDotV ), max( 1.5, uRimPower ) ) );
+              outgoingLight += uRimColor * celRim * uRimIntensity * 0.45;
+            }
           } else {
             // 1. Chromatic Terminator Subsurface Scattering (warm skin / translucent scatter)
             if ( uSubsurface > 0.001 ) {
@@ -253,6 +268,155 @@ export interface Studio3DPostUniforms {
   uSkyColor: { value: THREE.Color };
   uGroundColor: { value: THREE.Color };
   uCelEnabled: { value: number };
+  uExactColors: { value: number };
+}
+
+export interface Studio3DCelEvalInput {
+  baseColorHex: string;
+  celShadowColorHex: string;
+  directDiffuseLinear: [number, number, number];
+  celSteps: number;
+  celSoftness: number;
+  exactColors: boolean;
+  rimIntensity?: number;
+  rimColorHex?: string;
+  rimPower?: number;
+  nDotV?: number;
+  exposure?: number;
+  contrast?: number;
+  saturation?: number;
+  bwMode?: boolean;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function linearToSrgbChannel(lin: number): number {
+  const c = clamp01(lin);
+  return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(Math.max(c, 0.0001), 1 / 2.4) - 0.055;
+}
+
+function applyContrastChannel(srgb: number, ctr: number): number {
+  if (Math.abs(ctr - 1.0) < 0.005) return srgb;
+  const c = clamp01(srgb);
+  return c < 0.5
+    ? 0.5 * Math.pow(Math.max(0.0001, 2.0 * c), ctr)
+    : 1.0 - 0.5 * Math.pow(Math.max(0.0001, 2.0 * (1.0 - c)), ctr);
+}
+
+/**
+ * Exact JS mirror of the GLSL cel quantization loop; softness 0 uses a hard step
+ * so there is never a divide-by-zero in smoothstep.
+ */
+export function quantizeCelBands(n: number, celSteps: number, celSoftness: number): number {
+  const steps = Math.max(2, celSteps);
+  const clampedN = clamp01(n);
+  const softness = Math.max(0, celSoftness);
+  const bands = steps - 1;
+  let quantized = 0;
+  for (let i = 1; i <= bands; i++) {
+    const threshold = (i - 0.5) / steps;
+    if (softness <= 0.0001) {
+      quantized += clampedN >= threshold ? 1 : 0;
+    } else {
+      const t = clamp01((clampedN - (threshold - softness)) / (2 * softness));
+      quantized += t * t * (3 - 2 * t);
+    }
+  }
+  return quantized / bands;
+}
+
+/**
+ * Exact JS mirror of the Studio 3D cel surface + post-process fragment shaders,
+ * returning 8-bit sRGB [r, g, b].
+ */
+export function evaluateStudio3DCelOutput(input: Studio3DCelEvalInput): [number, number, number] {
+  const base = new THREE.Color(input.baseColorHex);
+  const shadow = new THREE.Color(input.celShadowColorHex);
+  const [dr, dg, db] = input.directDiffuseLinear;
+  const directLum = dr * 0.2126 + dg * 0.7152 + db * 0.0722;
+  const baseLum = Math.max(0.08, base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722);
+  const litRatio = Math.max(0, Math.min(2, directLum / (baseLum * 0.72)));
+  const quantized = quantizeCelBands(litRatio * 0.92, input.celSteps, input.celSoftness);
+
+  let litR: number;
+  let litG: number;
+  let litB: number;
+  let shdR: number;
+  let shdG: number;
+  let shdB: number;
+
+  if (input.exactColors) {
+    litR = base.r;
+    litG = base.g;
+    litB = base.b;
+    shdR = shadow.r;
+    shdG = shadow.g;
+    shdB = shadow.b;
+  } else {
+    const denom = Math.max(directLum, 0.004);
+    const tintR = directLum > 0.004 ? Math.max(0.5, Math.min(1.6, dr / denom)) : 1.0;
+    const tintG = directLum > 0.004 ? Math.max(0.5, Math.min(1.6, dg / denom)) : 1.0;
+    const tintB = directLum > 0.004 ? Math.max(0.5, Math.min(1.6, db / denom)) : 1.0;
+    litR = base.r * (1.0 + (tintR - 1.0) * 0.55) * 0.96;
+    litG = base.g * (1.0 + (tintG - 1.0) * 0.55) * 0.96;
+    litB = base.b * (1.0 + (tintB - 1.0) * 0.55) * 0.96;
+    shdR = shadow.r * (1.0 + (base.r - 1.0) * 0.28);
+    shdG = shadow.g * (1.0 + (base.g - 1.0) * 0.28);
+    shdB = shadow.b * (1.0 + (base.b - 1.0) * 0.28);
+  }
+
+  let outR = shdR + (litR - shdR) * quantized;
+  let outG = shdG + (litG - shdG) * quantized;
+  let outB = shdB + (litB - shdB) * quantized;
+
+  const rimIntensity = (input.rimIntensity ?? 0) * 0.45;
+  if (rimIntensity > 0.0001) {
+    const rim = new THREE.Color(input.rimColorHex ?? '#d9ecff');
+    const nDotV = clamp01(input.nDotV ?? 1);
+    const rimPow = Math.max(1.5, input.rimPower ?? 3.0);
+    const fres = Math.pow(Math.max(0.0001, 1.0 - nDotV), rimPow);
+    const t = clamp01((fres - 0.65) / (0.78 - 0.65));
+    const celRim = t * t * (3 - 2 * t);
+    outR += rim.r * celRim * rimIntensity * 0.45;
+    outG += rim.g * celRim * rimIntensity * 0.45;
+    outB += rim.b * celRim * rimIntensity * 0.45;
+  }
+
+  let sR: number;
+  let sG: number;
+  let sB: number;
+
+  if (input.exactColors) {
+    sR = linearToSrgbChannel(outR);
+    sG = linearToSrgbChannel(outG);
+    sB = linearToSrgbChannel(outB);
+    if (input.bwMode) {
+      const luma = sR * 0.2126 + sG * 0.7152 + sB * 0.0722;
+      sR = luma;
+      sG = luma;
+      sB = luma;
+    }
+  } else {
+    const exposure = input.exposure ?? 1.0;
+    const contrast = input.contrast ?? 1.08;
+    const effSat = input.bwMode ? 0.0 : (input.saturation ?? 1.0);
+    const mapCel = (v: number) => clamp01((v * exposure) / (1.0 + v * exposure * 0.16));
+    sR = applyContrastChannel(linearToSrgbChannel(mapCel(outR)), contrast);
+    sG = applyContrastChannel(linearToSrgbChannel(mapCel(outG)), contrast);
+    sB = applyContrastChannel(linearToSrgbChannel(mapCel(outB)), contrast);
+    const luma = sR * 0.2126 + sG * 0.7152 + sB * 0.0722;
+    sR = clamp01(luma + (sR - luma) * effSat);
+    sG = clamp01(luma + (sG - luma) * effSat);
+    sB = clamp01(luma + (sB - luma) * effSat);
+  }
+
+  return [
+    Math.round(clamp01(sR) * 255),
+    Math.round(clamp01(sG) * 255),
+    Math.round(clamp01(sB) * 255),
+  ];
 }
 
 /**
@@ -283,6 +447,7 @@ export function createStudio3DPostMaterial(): {
     uSkyColor: { value: new THREE.Color('#6f85a6') },
     uGroundColor: { value: new THREE.Color('#4e4138') },
     uCelEnabled: { value: 0.0 },
+    uExactColors: { value: 0.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -314,6 +479,7 @@ export function createStudio3DPostMaterial(): {
       uniform vec3 uSkyColor;
       uniform vec3 uGroundColor;
       uniform float uCelEnabled;
+      uniform float uExactColors;
 
       varying vec2 vUv;
 
@@ -365,21 +531,30 @@ export function createStudio3DPostMaterial(): {
 
         // Unpremultiply safely if alpha > 0
         vec3 fgLin = fgAlpha > 0.002 ? src.rgb / max( fgAlpha, 0.002 ) : vec3( 0.0 );
-        fgLin *= uExposure;
+        vec3 fgSrgb;
+        if ( uCelEnabled > 0.5 && uExactColors > 0.5 ) {
+          fgSrgb = linearToSrgbVec( clamp( fgLin, 0.0, 1.0 ) );
+          if ( uBwMode > 0.5 ) {
+            float luma = dot( fgSrgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+            fgSrgb = vec3( luma );
+          }
+        } else {
+          fgLin *= uExposure;
 
-        // In Cel mode use gentle shoulder so flat whites stay crisp & bright like illustration paper
-        vec3 fgMapped = uCelEnabled > 0.5
-          ? clamp( fgLin / ( 1.0 + fgLin * 0.16 ), 0.0, 1.0 )
-          : acesFilm( fgLin );
-        vec3 fgSrgb = linearToSrgbVec( fgMapped );
+          // In Cel mode use gentle shoulder so flat whites stay crisp & bright like illustration paper
+          vec3 fgMapped = uCelEnabled > 0.5
+            ? clamp( fgLin / ( 1.0 + fgLin * 0.16 ), 0.0, 1.0 )
+            : acesFilm( fgLin );
+          fgSrgb = linearToSrgbVec( fgMapped );
 
-        // Perceptual S-curve contrast
-        fgSrgb = applyContrastCurve( fgSrgb, uContrast );
+          // Perceptual S-curve contrast
+          fgSrgb = applyContrastCurve( fgSrgb, uContrast );
 
-        // Saturation & B&W Value Study
-        float luma = dot( fgSrgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-        float effSat = uBwMode > 0.5 ? 0.0 : uSaturation;
-        fgSrgb = clamp( mix( vec3( luma ), fgSrgb, effSat ), 0.0, 1.0 );
+          // Saturation & B&W Value Study
+          float luma = dot( fgSrgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+          float effSat = uBwMode > 0.5 ? 0.0 : uSaturation;
+          fgSrgb = clamp( mix( vec3( luma ), fgSrgb, effSat ), 0.0, 1.0 );
+        }
 
         // Compute backdrop (unless transparent export mode uBgMode >= 2.5)
         vec3 bgSrgb = computeBackground( vUv );

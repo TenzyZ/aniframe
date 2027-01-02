@@ -3,10 +3,12 @@ import type { CanvasTransformMatrix } from './canvasUtils';
 
 /**
  * "Capture from Canvas" session for Brush Studio: the studio hides, the artist drags a box over
- * the canvas, and the boxed pixels come back as an ink-mask tip (PNG data URL).
+ * the canvas, and the boxed pixels come back as a tip (PNG data URL): an ink mask, or a stamp in
+ * the original colours.
  */
 let active = false;
 let sessionId = 0;
+let keepColors = false;
 let pendingResolve: ((dataUrl: string | null) => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -33,11 +35,17 @@ export function useCanvasTipCaptureActive(): boolean {
   return useSyncExternalStore(subscribeCanvasTipCapture, isCanvasTipCaptureActive, () => false);
 }
 
+/** Whether the running capture keeps the artwork's colours. */
+export function canvasTipCaptureKeepsColors(): boolean {
+  return keepColors;
+}
+
 /** Starts a capture; resolves with the tip data URL, or `null` when cancelled / nothing captured. */
-export function startCanvasTipCapture(): Promise<string | null> {
+export function startCanvasTipCapture(options: { keepColors?: boolean } = {}): Promise<string | null> {
   // A second request cancels the first one.
   pendingResolve?.(null);
   sessionId += 1;
+  keepColors = options.keepColors === true;
   active = true;
   emit();
   return new Promise((resolve) => {

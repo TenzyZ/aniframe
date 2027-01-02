@@ -14,6 +14,7 @@ import {
   trackView,
 } from '../../../utils/animationEngine';
 import { addOnionGhosts, composeContactSheet, layoutContactSheet, type RgbaImage } from '../../../utils/contactSheet';
+import { MAX_ENLARGE, enlargeRgba, enlargement, intersectRect } from '../../../utils/pixelPatch';
 import { computeMcpRevision, type McpCrop, type McpEditorAdapter, type McpEditorSnapshot } from '../mcpToolKit';
 import type { LiveView, LiveViewCall, LiveViewer } from './types';
 
@@ -28,6 +29,10 @@ const PADDING_SHARE = 0.15;
 const WHOLE_SHARE = 0.6;
 const LEAK_SHARE = 0.5;
 const CACHE_SIZE = 4;
+/** No layer is rendered larger than this to ghost it on a close-up. */
+const GHOST_SIZE = 2048;
+/** The second picture of `both` is not started this close to the deadline. */
+const SECOND_MARGIN_MS = 4_000;
 /**
  * Two renders of an unchanged document are the same, but an edit has its tiles scaled down again,
  * which moves far pixels by one level. The faintest marks worth seeing differ by two or more.
@@ -38,19 +43,20 @@ const BLUE: [number, number, number] = [40, 90, 230];
 
 /** Tools whose result is judged against the drawings around it. Colour is judged clean. */
 const DRAWING_TOOLS = new Set([
-  'draw_strokes', 'draw_path', 'draw_shape', 'vector_draw', 'vector_edit', 'liquify_stroke', 'retouch_stroke',
+  'draw_strokes', 'draw_path', 'draw_shape', 'vector_draw', 'vector_edit', 'ink_over', 'liquify_stroke', 'retouch_stroke',
   'layer_warp', 'layer_transform',
 ]);
 const COLOUR_TOOLS = new Set([
-  'fill_area', 'fill_enclosed', 'fill_polygon', 'gradient_fill', 'layer_adjust', 'layer_color', 'adjustment_layer',
+  'fill_area', 'fill_enclosed', 'fill_polygon', 'regions_fill', 'gradient_fill', 'layer_adjust', 'layer_color', 'adjustment_layer',
 ]);
 const ORDER_TOOLS = new Set(['layer_create', 'layer_duplicate', 'layer_move', 'layer_update']);
 /** A `layer_update` with no other field than these leaves the picture as it was. */
-const UNSEEN_PATCH = new Set(['expectedRevision', 'layerId', 'name', 'alphaLocked']);
+const UNSEEN_PATCH = new Set(['expectedRevision', 'layerId', 'name', 'alphaLocked', 'isReference']);
 const LEAK_ADVICE: Record<string, string> = {
   fill_area: 'If that is more than you meant, it leaked: undo it, or set closeGap or boundaryLayerId.',
   fill_enclosed: 'If that is more than you meant, it leaked: undo it, or set closeGap.',
   fill_polygon: 'If that is more than you meant, undo it and check the outline points.',
+  regions_fill: 'If that is more than you meant, an open gap let it spill: undo it, or run regions_find with a larger closeGap.',
 };
 
 export interface ViewStep {
@@ -202,7 +208,7 @@ export function frameOfStep(snapshot: McpEditorSnapshot, step: ViewStep): number
 }
 
 /** The drawings before and after a cel on its own track, alone on a transparent ground. */
-async function ghostsOf(adapter: McpEditorAdapter, snapshot: McpEditorSnapshot, layerId: string, frame: number) {
+async function ghostsOf(adapter: McpEditorAdapter, snapshot: McpEditorSnapshot, layerId: string, frame: number, size: number) {
   const { timeline } = snapshot;
   const cel = celOf(snapshot, layerId);
   const track = timeline && cel ? findTrackOfLayer(timeline, cel) : null;
@@ -216,7 +222,7 @@ async function ghostsOf(adapter: McpEditorAdapter, snapshot: McpEditorSnapshot, 
   const after = spans.find((s) => s.startFrame > here.startFrame && s.layerId !== cel);
   for (const [span, tint, side] of [[before, RED, 'before'], [after, BLUE, 'after']] as const) {
     if (!span) continue;
-    const image = await adapter.groups.storyboard.renderLayers(snapshot.docId, [span.layerId], COMPARE_SIZE);
+    const image = await adapter.groups.storyboard.renderLayers(snapshot.docId, [span.layerId], size);
     if (image) ghosts.push({ image, tint, frame: span.startFrame, side });
   }
   return ghosts;
@@ -255,36 +261,55 @@ function placeOf(snapshot: McpEditorSnapshot, layerId: string): string {
     `${folder ? `, in folder "${folder.name}"` : ''}.`;
 }
 
-function mapping(image: RgbaImage, doc: Size, crop: McpCrop | undefined): string {
-  const scale = ((crop?.width ?? doc.width) / image.width).toFixed(4);
-  return crop
-    ? `Preview ${image.width}x${image.height} of the area at (${crop.x}, ${crop.y}), ${crop.width}x${crop.height}. Multiply preview pixels by ${scale} and add (${crop.x}, ${crop.y}) to get document pixels.`
-    : `Preview ${image.width}x${image.height} of a ${doc.width}x${doc.height} document. Multiply preview pixels by ${scale} to get document pixels.`;
+export const ENLARGE_NEEDS_CROP = 'enlarge only works with crop: give the area to look at closely. Nothing was rendered.';
+
+/** How preview pixels become document pixels. `scale` is preview pixels per document pixel. */
+export const toDocumentPixels = (scale: number, crop?: McpCrop) =>
+  `Multiply preview pixels by ${(1 / scale).toFixed(4)}${crop ? ` and add (${crop.x}, ${crop.y})` : ''} to get document pixels.`;
+
+export function mapping(image: Size, doc: Size, crop: McpCrop | undefined, scale: number): string {
+  const what = crop ? `the area at (${crop.x}, ${crop.y}), ${crop.width}x${crop.height}` : `a ${doc.width}x${doc.height} document`;
+  return `Preview ${image.width}x${image.height} of ${what}. ${toDocumentPixels(scale, crop)}`;
 }
 
-/** The changed area of one frame, or the whole frame when the change is large or `wide` is asked. */
-async function showChange(
+const isLarge = (area: Size, doc: Size) => area.width * area.height > WHOLE_SHARE * doc.width * doc.height;
+
+/**
+ * One picture of a frame: the whole canvas, or a close-up of `crop`, which is enlarged. `overlay`
+ * goes on at the render's own size, so that it is enlarged with the drawing.
+ */
+async function shoot(
   call: LiveViewCall,
   snapshot: McpEditorSnapshot,
   frame: number | null,
-  picture: RgbaImage,
-  box: McpCrop,
-  whole = false
+  crop: McpCrop | undefined,
+  maxSize: number,
+  overlay?: (image: RgbaImage, area: McpCrop) => Promise<RgbaImage>
 ) {
-  const area = areaAround(box, picture, snapshot);
-  const wide = whole || call.look === 'wide' || area.width * area.height > WHOLE_SHARE * snapshot.width * snapshot.height;
-  const crop = wide ? undefined : area;
-  const image = await render(call.adapter, call.ctx.docId, wide ? WIDE_SIZE : COMPARE_SIZE, frame, crop);
+  const area = crop ?? { x: 0, y: 0, width: snapshot.width, height: snapshot.height };
+  const rendered = await render(call.adapter, call.ctx.docId, maxSize, frame, crop);
+  // The document holds no more detail than its own pixels, so the enlarging is done here.
+  // A whole number of times, so that a close-up shows the document's own pixels.
+  const factor = crop ? enlargement(crop, maxSize, MAX_ENLARGE, 'sharp') : 1;
+  const scale = factor > 1 ? factor : rendered.width / area.width;
+  const image = enlargeRgba(overlay ? await overlay(rendered, area) : rendered, factor, 'sharp');
   const meta = {
     frame,
     width: image.width,
     height: image.height,
     documentWidth: snapshot.width,
     documentHeight: snapshot.height,
-    scale: image.width / (crop?.width ?? snapshot.width),
+    scale,
     ...(crop ? { crop } : {}),
   };
-  return { image, crop, text: `${frame === null ? '' : `Frame ${frame}. `}${mapping(image, snapshot, crop)}`, meta };
+  return { image, text: `${frame === null ? '' : `Frame ${frame}. `}${mapping(image, snapshot, crop, scale)}`, meta };
+}
+
+/** The box a tool asks to be looked at, in place of all it changed. */
+function focusOf(result: Record<string, unknown> | undefined, doc: Size): McpCrop | null {
+  const focus = result?.focus as McpCrop | undefined;
+  if (!focus || ![focus.x, focus.y, focus.width, focus.height].every(Number.isFinite)) return null;
+  return intersectRect(focus, { x: 0, y: 0, width: doc.width, height: doc.height });
 }
 
 export const pixelView: LiveViewer = async (call) => {
@@ -372,27 +397,59 @@ export const pixelView: LiveViewer = async (call) => {
     }
 
     const [one] = changed;
-    const shown = await showChange(call, after, one.frame, one.image, one.box, resized);
-    let image = shown.image;
+    const focus = focusOf(result.structuredContent, after);
+    const area = focus ? areaAround(focus, after, after) : areaAround(one.box, one.image, after);
+    const large = isLarge(area, after);
+    const whole = resized || large || call.look === 'wide';
+    const both = call.look === 'both';
     let ghostText = '';
+    let ghostFrames: number[] = [];
     const drawn = steps.find((step) => DRAWING_TOOLS.has(step.tool));
     const id = drawn && !steps.some((step) => COLOUR_TOOLS.has(step.tool)) ? layerOf(drawn) : undefined;
-    const ghosts = id && one.frame !== null ? await ghostsOf(adapter, after, id, one.frame) : [];
-    if (ghosts.length > 0) {
-      const area = shown.crop ?? { x: 0, y: 0, width: after.width, height: after.height };
-      image = addOnionGhosts(image, ghosts.map((g) => ({ image: cutTo(g.image, area, after, image), tint: g.tint })));
-      ghostText = ` The drawing ${ghosts.map((g) => `${g.side} it (frame ${g.frame}) is tinted ${g.tint === RED ? 'red' : 'blue'}`).join(' and the one ')}.`;
+    const ghosted = id && one.frame !== null
+      ? async (image: RgbaImage, cut: McpCrop) => {
+          const longest = Math.max(after.width, after.height);
+          const size = Math.min(longest, GHOST_SIZE, Math.ceil((image.width / cut.width) * longest));
+          const ghosts = await ghostsOf(adapter, after, id, one.frame!, size);
+          if (ghosts.length === 0) return image;
+          ghostFrames = ghosts.map((g) => g.frame);
+          ghostText = ` The drawing ${ghosts.map((g) => `${g.side} it (frame ${g.frame}) is tinted ${g.tint === RED ? 'red' : 'blue'}`).join(' and the one ')}.`;
+          return addOnionGhosts(image, ghosts.map((g) => ({ image: cutTo(g.image, cut, after, image), tint: g.tint })));
+        }
+      : undefined;
+    const shown = await shoot(call, after, one.frame, whole ? undefined : area, whole || both ? WIDE_SIZE : COMPARE_SIZE, ghosted);
+
+    let label = '';
+    let second: LiveView['second'];
+    let wholeMeta: Record<string, unknown> | undefined;
+    let skipped = '';
+    if (both && whole) {
+      label = `Whole canvas. ${resized ? 'It was resized' : 'The change covers most of it'}, so there is no close-up. `;
+    } else if (both) {
+      label = 'Close-up. ';
+      if (Date.now() < (call.deadline ?? Infinity) - SECOND_MARGIN_MS) {
+        try {
+          const wide = await shoot(call, after, one.frame, undefined, WIDE_SIZE);
+          second = { image: wide.image, text: `Whole canvas. ${wide.text}` };
+          wholeMeta = { width: wide.meta.width, height: wide.meta.height, scale: wide.meta.scale };
+        } catch (err) {
+          console.warn('[MCP] The second picture failed', err);
+        }
+      }
+      if (!second) skipped = ' The whole canvas picture was skipped.';
     }
     return {
-      image,
-      text: `${shown.text}${ghostText}${leak}${ordered}${more}`,
+      image: shown.image,
+      text: `${label}${shown.text}${ghostText}${leak}${ordered}${more}${skipped}`,
       meta: {
         ...shown.meta,
         changed: inDocument(one.box, one.image, after),
         changedShare: Math.round(one.share * 10_000) / 10_000,
         changedPixels: one.pixels,
-        ...(ghosts.length > 0 ? { ghosts: ghosts.map((g) => g.frame) } : {}),
+        ...(ghostFrames.length > 0 ? { ghosts: ghostFrames } : {}),
+        ...(wholeMeta ? { whole: wholeMeta } : {}),
       },
+      ...(second ? { second } : {}),
     };
   };
 };
@@ -411,7 +468,10 @@ export async function conflictView(call: LiveViewCall, held: unknown, current: s
   keep(adapter, { docId: ctx.docId, frame, revision: current, inputs: adapter.getArtistInputCount?.() ?? 0, image: picture });
   const found = kept ? findDifference(kept.image, picture) : null;
   if (found) {
-    const shown = await showChange(call, snapshot, frame, picture, found);
+    const area = areaAround(found, picture, snapshot);
+    // One picture is enough to see what the artist did, so `both` is `wide` here.
+    const whole = call.look !== 'auto' || isLarge(area, snapshot);
+    const shown = await shoot(call, snapshot, frame, whole ? undefined : area, whole ? WIDE_SIZE : COMPARE_SIZE);
     const changed = inDocument(found, picture, snapshot);
     return {
       image: shown.image,
@@ -424,7 +484,7 @@ export async function conflictView(call: LiveViewCall, held: unknown, current: s
     : 'No picture of your last read is kept, so this is the whole frame as it is now';
   return {
     image: picture,
-    text: `${why}. ${frame === null ? '' : `Frame ${frame}. `}${mapping(picture, snapshot, undefined)}`,
+    text: `${why}. ${frame === null ? '' : `Frame ${frame}. `}${mapping(picture, snapshot, undefined, picture.width / snapshot.width)}`,
     meta: { frame, width: picture.width, height: picture.height },
   };
 }

@@ -12,6 +12,7 @@
  */
 import { createStore } from '../../stores/createStore';
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from '../../utils/safeStorage';
+import { CURSOR_IDS, type CursorId } from './batchTransaction';
 import { MCP_APP_TOOLS, MCP_WRITE_TOOLS, buildMcpToolDefinitions, getToolSchema, parseCanvasOptions, validateAgainstSchema } from './mcpCatalog';
 import { dispatchMcpTool, type CursorStep, type McpEditorAdapter } from './mcpDispatcher';
 import { withLiveView } from './liveView';
@@ -27,6 +28,7 @@ import {
   type McpCallToolResult,
   type McpRequestEvent,
 } from './mcpIpc';
+import type { McpCrop } from './mcpToolKit';
 
 export type McpEndReason = 'stopped' | 'tab-changed' | 'document-closed' | 'error';
 
@@ -52,11 +54,20 @@ export interface McpSessionState {
   sessionId: string | null;
   activity: McpActivityEntry[];
   cursorAction: string | null;
+  cursorActions?: Record<CursorId, string | null>;
   lastEnded: McpEndReason | null;
   /** False when the permanent connection is on without the artist having allowed files. */
   fileAccess?: boolean;
   /** The artist lets agents see and use the pictures in the References panel. */
   references?: boolean;
+  /** The artist lets agents put pictures into the drawing instead of drawing from them. */
+  pictures?: boolean;
+  /** "Follow agent": the screen goes to what an agent draws. */
+  follow?: boolean;
+  /** "Show strokes as they are drawn". */
+  live?: boolean;
+  /** The artist moved the view or drew, so Follow waits to be asked again. Never stored. */
+  followPaused?: boolean;
   error: string | null;
   agentEditsSinceCheckpoint: boolean;
 }
@@ -67,6 +78,15 @@ const LINK_STORAGE_KEY = 'aniframe_keep_agents_connected_v1';
 const FILE_ACCESS_STORAGE_KEY = 'aniframe_agent_file_access_v1';
 /** Off until the artist shares the panel, whatever else agents may do. */
 const REFERENCES_STORAGE_KEY = 'aniframe_agent_references_v1';
+/** Off until the artist allows it: agents draw from a picture, they do not copy it. */
+const PICTURES_STORAGE_KEY = 'aniframe_agent_pictures_v1';
+const FOLLOW_STORAGE_KEY = 'aniframe_follow_agent_v1';
+/** On unless the artist turns it off. */
+const LIVE_STORAGE_KEY = 'aniframe_agent_live_strokes_v1';
+
+const emptyCursorActions = (): Record<CursorId, string | null> => ({ 1: null, 2: null, 3: null, 4: null });
+const firstCursorAction = (actions: Record<CursorId, string | null>): string | null =>
+  actions[1] ?? actions[2] ?? actions[3] ?? actions[4] ?? null;
 
 const initialState = (): McpSessionState => ({
   status: 'off',
@@ -80,10 +100,15 @@ const initialState = (): McpSessionState => ({
   sessionId: null,
   activity: [],
   cursorAction: null,
+  cursorActions: emptyCursorActions(),
   lastEnded: null,
   error: null,
   agentEditsSinceCheckpoint: false,
   references: safeLocalStorageGetItem(REFERENCES_STORAGE_KEY) === '1',
+  pictures: safeLocalStorageGetItem(PICTURES_STORAGE_KEY) === '1',
+  follow: safeLocalStorageGetItem(FOLLOW_STORAGE_KEY) === '1',
+  followPaused: false,
+  live: safeLocalStorageGetItem(LIVE_STORAGE_KEY) !== '0',
 });
 
 export const useMcpSessionStore = createStore<McpSessionState>(initialState);
@@ -119,9 +144,16 @@ function firstText(result: McpCallToolResult): string {
 
 export interface CursorBatch {
   requestId: string;
+  cursor: CursorId;
   /** An empty batch cancels the matching request (e.g. native refusal). */
   steps: CursorStep[];
 }
+
+/** Where a call starts and ends, for the view to follow. */
+export type CallEvent =
+  | { phase: 'start'; requestId: string; docId: string }
+  /** `changed` is the document box the result's picture reports, when it has one. */
+  | { phase: 'end'; requestId: string; changed?: McpCrop };
 
 export class McpSessionController {
   private cursorListeners = new Set<(batch: CursorBatch) => void>();
@@ -131,9 +163,28 @@ export class McpSessionController {
     return () => this.cursorListeners.delete(listener);
   }
 
+  private callListeners = new Set<(event: CallEvent) => void>();
+
+  subscribeCall(listener: (event: CallEvent) => void): () => void {
+    this.callListeners.add(listener);
+    return () => this.callListeners.delete(listener);
+  }
+
+  private emitCall(event: CallEvent): void {
+    for (const listener of this.callListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        // A view failure must not change whether a call succeeds.
+        console.warn('[MCP] Call listener failed', err);
+      }
+    }
+  }
+
   private adapter: McpEditorAdapter | null = null;
   private unsubscribe: (() => void) | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private inFlight = new Map<string, CursorId>();
   private activitySeq = 0;
   private startToken = 0;
   /** Grows each time access ends, so work already under way can tell. */
@@ -210,6 +261,32 @@ export class McpSessionController {
     this.store.setState({ references: allowed });
   }
 
+  /** For every connection. Takes effect at once, for a call already running too. */
+  setPicturesAllowed(allowed: boolean): void {
+    safeLocalStorageSetItem(PICTURES_STORAGE_KEY, allowed ? '1' : '0', 'agent pictures');
+    this.store.setState({ pictures: allowed });
+  }
+
+  /** Turning it on again also ends a pause. */
+  setFollow(on: boolean): void {
+    safeLocalStorageSetItem(FOLLOW_STORAGE_KEY, on ? '1' : '0', 'follow agent');
+    this.store.setState({ follow: on, followPaused: false });
+  }
+
+  setLive(on: boolean): void {
+    safeLocalStorageSetItem(LIVE_STORAGE_KEY, on ? '1' : '0', 'live strokes');
+    this.store.setState({ live: on });
+  }
+
+  resumeFollow(): void {
+    this.store.setState({ followPaused: false });
+  }
+
+  pauseFollow(): void {
+    const { status, follow, followPaused } = this.store.getState();
+    if (status !== 'off' && follow && !followPaused) this.store.setState({ followPaused: true });
+  }
+
   /** Lets a connection that is already on reach files too. */
   async allowFileAccess(): Promise<void> {
     safeLocalStorageSetItem(FILE_ACCESS_STORAGE_KEY, '1', 'agent file access');
@@ -283,6 +360,7 @@ export class McpSessionController {
     if (status === 'off') return;
     this.startToken++;
     this.revocations++;
+    this.inFlight.clear();
     this.dropSubscription();
     this.store.setState({
       ...initialState(),
@@ -338,6 +416,7 @@ export class McpSessionController {
         : 'stopped';
     this.startToken++;
     this.revocations++;
+    this.inFlight.clear();
     this.dropSubscription();
     this.store.setState({ ...initialState(), activity: state.activity, lastEnded: ended });
   }
@@ -347,8 +426,28 @@ export class McpSessionController {
     this.unsubscribe = null;
   }
 
+  private allocateCursor(requestId: string): CursorId {
+    const existing = this.inFlight.get(requestId);
+    if (existing !== undefined) return existing;
+    const used = new Set(this.inFlight.values());
+    const free = CURSOR_IDS.find((c) => !used.has(c)) ?? 4;
+    this.inFlight.set(requestId, free);
+    return free;
+  }
+
+  private setCursorActions(sessionId: string, updates: Partial<Record<CursorId, string | null>>): void {
+    const state = this.store.getState();
+    if (state.sessionId !== sessionId) return;
+    const next: Record<CursorId, string | null> = {
+      ...(state.cursorActions ?? emptyCursorActions()),
+      ...updates,
+    };
+    this.store.setState({ cursorActions: next, cursorAction: firstCursorAction(next) });
+  }
+
   private enqueue(ev: McpRequestEvent): void {
-    // One call at a time, in arrival order.
+    // Up to 4 calls may be in flight; each takes the lowest free cursor, while commits stay serialized.
+    if (typeof ev.requestId === 'string' && ev.requestId) this.allocateCursor(ev.requestId);
     const tab = this.store.getState().link ? (this.adapter?.getActiveDocId() ?? null) : null;
     this.queue = this.queue.then(() => this.handle(ev, tab)).catch(() => {});
   }
@@ -402,110 +501,155 @@ export class McpSessionController {
 
   /** Exposed for tests. */
   async handle(ev: McpRequestEvent, arrivedIn: string | null = null): Promise<void> {
-    const state = this.store.getState();
-    if (state.status !== 'on' || !state.sessionId || ev.sessionId !== state.sessionId) return;
-    if (typeof ev.requestId !== 'string' || !ev.requestId) return;
-
-    // Claim after checking the native pen, so a timeout during that check cannot open a late tab.
-    let busy: string | null = null;
-    if (ev.name === 'canvas_new' && (state.pendingCanvas || state.link) && this.adapter) {
-      busy = await this.adapter.getBusyReason(true).catch(() => 'Cannot verify that the editor is ready.');
-    }
-    // A request that expired in the native server must not do late work.
-    let claimed = false;
+    const requestId = typeof ev.requestId === 'string' ? ev.requestId : '';
+    const touchedActions = new Set<CursorId>();
+    let started = false;
+    const endCall = (changed?: McpCrop) => {
+      if (!started) return;
+      started = false;
+      this.emitCall({ phase: 'end', requestId, ...(changed ? { changed } : {}) });
+    };
+    const clearTouchedActions = () => {
+      if (!touchedActions.size) return;
+      const cleared: Partial<Record<CursorId, string | null>> = {};
+      for (const c of touchedActions) cleared[c] = null;
+      this.setCursorActions(ev.sessionId, cleared);
+      touchedActions.clear();
+    };
     try {
-      claimed = await this.deps.claim(ev.sessionId, ev.requestId);
-    } catch {
-      claimed = false;
-    }
-    if (!claimed) return;
+      const state = this.store.getState();
+      if (state.status !== 'on' || !state.sessionId || ev.sessionId !== state.sessionId) return;
+      if (!requestId) return;
+      const cursor = this.allocateCursor(requestId);
 
-    let result: McpCallToolResult;
-    const current = this.store.getState();
-    // The permanent connection works in whichever tab is open when the call runs. Revisions are
-    // tied to a document, so an edit meant for the previous tab is refused as stale.
-    const docId = current.link ? (this.adapter?.getActiveDocId() ?? null) : current.docId;
-    const needsCanvas = current.link ? docId === null : current.pendingCanvas !== null;
-    const worksWithoutCanvas = ev.name === 'aniframe_guide' || (current.link && MCP_APP_TOOLS.has(ev.name));
-    if (current.sessionId === ev.sessionId && (current.link || docId === ev.docId) && getToolSchema(ev.name)) {
-      // Non-spatial tools have no pointer path. Show their name, never their arguments.
-      this.store.setState({ cursorAction: ev.name });
-    }
-    if (current.sessionId !== ev.sessionId || current.status !== 'on') {
-      result = { content: [{ type: 'text', text: 'Agent access has ended.' }], isError: true };
-    } else if (!current.link && ev.docId !== docId) {
-      result = {
-        content: [{ type: 'text', text: 'This session is only allowed to use the document it was opened for.' }],
-        isError: true,
-      };
-    } else if (!this.adapter) {
-      result = { content: [{ type: 'text', text: 'The editor is not ready.' }], isError: true };
-    } else if (
-      // Writes carry a revision; anything else must not act on a tab the client never asked about.
-      arrivedIn !== null && arrivedIn !== docId && !worksWithoutCanvas &&
-      !MCP_WRITE_TOOLS.has(ev.name) && ev.name !== 'canvas_state' && ev.name !== 'canvas_new'
-    ) {
-      result = {
-        content: [{ type: 'text', text: 'The open tab changed while this call was waiting. Read canvas_state, then call again.' }],
-        isError: true,
-      };
-    } else if (ev.name === 'canvas_new' || (needsCanvas && !worksWithoutCanvas)) {
-      result = await this.openCanvas(ev, this.adapter, busy);
-    } else {
-      // Ephemeral only: never retain geometry, credentials or previews in the activity log.
-      const onCursor = (steps: CursorStep[]) => {
-        if (this.store.getState().sessionId !== ev.sessionId) return;
-        for (const listener of this.cursorListeners) {
-          try {
-            listener({ requestId: ev.requestId, steps });
-          } catch (err) {
-            // An overlay failure must not change whether a drawing command succeeds.
-            console.warn('[MCP] Cursor update failed', err);
-          }
-        }
-      };
-      const { store } = this;
-      result = await dispatchMcpTool(
-        { sessionId: ev.sessionId, requestId: ev.requestId, docId: docId ?? ev.docId, clientId: ev.clientId },
-        ev.name,
-        ev.arguments,
-        this.adapter,
-        {
-          link: current.link && current.fileAccess !== false,
-          noFileConsent: current.link && current.fileAccess === false,
-          // A getter, so a running call sees the artist stop sharing.
-          get references() {
-            return store.getState().references === true;
-          },
-          isRevoked: () => {
-            const now = this.store.getState();
-            return now.sessionId !== ev.sessionId || now.status !== 'on';
-          },
-          onCursor,
-          onAgentEdit: () => {
-            if (this.store.getState().sessionId === ev.sessionId) {
-              this.store.setState({ agentEditsSinceCheckpoint: true });
+      // Claim after checking the native pen, so a timeout during that check cannot open a late tab.
+      let busy: string | null = null;
+      if (ev.name === 'canvas_new' && (state.pendingCanvas || state.link) && this.adapter) {
+        busy = await this.adapter.getBusyReason(true).catch(() => 'Cannot verify that the editor is ready.');
+      }
+      // A request that expired in the native server must not do late work.
+      let claimed = false;
+      try {
+        claimed = await this.deps.claim(ev.sessionId, requestId);
+      } catch {
+        claimed = false;
+      }
+      if (!claimed) return;
+
+      let result: McpCallToolResult;
+      const current = this.store.getState();
+      // The permanent connection works in whichever tab is open when the call runs. Revisions are
+      // tied to a document, so an edit meant for the previous tab is refused as stale.
+      const docId = current.link ? (this.adapter?.getActiveDocId() ?? null) : current.docId;
+      const needsCanvas = current.link ? docId === null : current.pendingCanvas !== null;
+      started = true;
+      this.emitCall({ phase: 'start', requestId, docId: docId ?? ev.docId });
+      const worksWithoutCanvas = ev.name === 'aniframe_guide' || (current.link && MCP_APP_TOOLS.has(ev.name));
+      if (current.sessionId === ev.sessionId && (current.link || docId === ev.docId) && getToolSchema(ev.name)) {
+        // Non-spatial tools have no pointer path. Show their name, never their arguments.
+        this.setCursorActions(ev.sessionId, { [cursor]: ev.name });
+        touchedActions.add(cursor);
+      }
+      if (current.sessionId !== ev.sessionId || current.status !== 'on') {
+        result = { content: [{ type: 'text', text: 'Agent access has ended.' }], isError: true };
+      } else if (!current.link && ev.docId !== docId) {
+        result = {
+          content: [{ type: 'text', text: 'This session is only allowed to use the document it was opened for.' }],
+          isError: true,
+        };
+      } else if (!this.adapter) {
+        result = { content: [{ type: 'text', text: 'The editor is not ready.' }], isError: true };
+      } else if (
+        // Writes carry a revision; anything else must not act on a tab the client never asked about.
+        arrivedIn !== null && arrivedIn !== docId && !worksWithoutCanvas &&
+        !MCP_WRITE_TOOLS.has(ev.name) && ev.name !== 'canvas_state' && ev.name !== 'canvas_new'
+      ) {
+        result = {
+          content: [{ type: 'text', text: 'The open tab changed while this call was waiting. Read canvas_state, then call again.' }],
+          isError: true,
+        };
+      } else if (ev.name === 'canvas_new' || (needsCanvas && !worksWithoutCanvas)) {
+        result = await this.openCanvas(ev, this.adapter, busy);
+      } else {
+        // Ephemeral only: never retain geometry, credentials or previews in the activity log.
+        const touchedCursors = new Set<CursorId>();
+        const emitCursor = (targetCursor: CursorId, steps: CursorStep[], action?: string) => {
+          if (this.store.getState().sessionId !== ev.sessionId) return;
+          if (steps.length > 0) {
+            touchedCursors.add(targetCursor);
+            if (action) {
+              this.setCursorActions(ev.sessionId, { [targetCursor]: action });
+              touchedActions.add(targetCursor);
             }
-          },
+          }
+          for (const listener of this.cursorListeners) {
+            try {
+              listener({ requestId, cursor: targetCursor, steps });
+            } catch (err) {
+              // An overlay failure must not change whether a drawing command succeeds.
+              console.warn('[MCP] Cursor update failed', err);
+            }
+          }
+        };
+        const { store } = this;
+        result = await dispatchMcpTool(
+          { sessionId: ev.sessionId, requestId, docId: docId ?? ev.docId, clientId: ev.clientId },
+          ev.name,
+          ev.arguments,
+          this.adapter,
+          {
+            link: current.link && current.fileAccess !== false,
+            noFileConsent: current.link && current.fileAccess === false,
+            // A getter, so a running call sees the artist stop sharing.
+            get references() {
+              return store.getState().references === true;
+            },
+            get pictures() {
+              return store.getState().pictures === true;
+            },
+            isRevoked: () => {
+              const now = this.store.getState();
+              return now.sessionId !== ev.sessionId || now.status !== 'on';
+            },
+            cursor,
+            onCursor: (steps) => emitCursor(cursor, steps),
+            onCursorBatch: emitCursor,
+            onAgentEdit: () => {
+              if (this.store.getState().sessionId === ev.sessionId) {
+                this.store.setState({ agentEditsSinceCheckpoint: true });
+              }
+            },
+          }
+        );
+        if (result.isError || result.structuredContent?.modified === false) {
+          const toCancel = touchedCursors.size > 0 ? [...touchedCursors] : [cursor];
+          for (const c of toCancel) emitCursor(c, []);
         }
-      );
-      if (result.isError || result.structuredContent?.modified === false) onCursor([]);
-    }
+      }
 
-    if (this.getState().sessionId === ev.sessionId) {
-      this.record(typeof ev.name === 'string' ? ev.name.slice(0, 40) : '?', !result.isError, firstText(result));
-    }
-    try {
-      await this.deps.respond(ev.sessionId, ev.requestId, result);
-    } catch {
-      // The request timed out or the session closed; the client sees that from the server.
+      endCall((result.structuredContent?.view as { changed?: McpCrop } | undefined)?.changed);
+
+      if (this.getState().sessionId === ev.sessionId) {
+        clearTouchedActions();
+        this.record(typeof ev.name === 'string' ? ev.name.slice(0, 40) : '?', !result.isError, firstText(result));
+      }
+      try {
+        await this.deps.respond(ev.sessionId, requestId, result);
+      } catch {
+        // The request timed out or the session closed; the client sees that from the server.
+      }
+    } finally {
+      endCall();
+      clearTouchedActions();
+      if (requestId) this.inFlight.delete(requestId);
     }
   }
 
   private record(tool: string, ok: boolean, message: string): void {
     const entry: McpActivityEntry = { id: ++this.activitySeq, at: Date.now(), tool, ok, message };
     const activity = [entry, ...this.store.getState().activity].slice(0, MAX_ACTIVITY);
-    this.store.setState({ activity, cursorAction: null });
+    const actions = this.store.getState().cursorActions ?? emptyCursorActions();
+    this.store.setState({ activity, cursorAction: firstCursorAction(actions) });
   }
 }
 

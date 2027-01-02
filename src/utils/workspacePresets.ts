@@ -142,7 +142,7 @@ export const ANIFRAME_DESK_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'desk-reference',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.45,
         },
@@ -232,7 +232,7 @@ export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-navigator-subview',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.26,
         },
@@ -328,7 +328,7 @@ export const MANGA_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-manga-nav-subview',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.26,
         },
@@ -386,7 +386,7 @@ export const MINIMALIST_TABLET_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-tablet-layers',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'layers', 'history', 'auto-actions', 'quick-access'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info', 'layers', 'history', 'auto-actions', 'quick-access'],
           activePanelId: 'layers',
           heightRatio: 1,
         },
@@ -424,7 +424,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-ps-util',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'navigator',
           heightRatio: 1,
         },
@@ -525,7 +525,7 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-csp-navigator',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'second-view', 'sub-view', 'video-reference', 'library', 'studio-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.26,
         },
@@ -2518,7 +2518,24 @@ function sanitizeCommandBarIds(raw: unknown): CommandActionId[] {
   return out;
 }
 
-const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d'];
+const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d', 'second-view', 'library', 'video-reference'];
+
+/** A panel added by an update is one more tab: what was open stays open, what was folded stays folded. */
+function keepOpenTabs(before: WorkspaceLayout, after: WorkspaceLayout, at: PanelLocation): void {
+  const parts = (layout: WorkspaceLayout) => {
+    if (at.side === 'bottom') return [layout.bottomDock?.cells.find((c) => c.id === at.groupId)];
+    const col = (at.side === 'left' ? layout.leftDocks : layout.rightDocks).find((c) => c.id === at.colId);
+    const group = col?.groups.find((g) => g.id === at.groupId);
+    return [col, group, group?.splitCells?.find((c) => c.id === at.cellId)];
+  };
+  const was = parts(before);
+  parts(after).forEach((part, i) => {
+    const old = was[i] as { activePanelId?: DockPanelId; collapsed?: boolean } | undefined;
+    if (!part || !old) return;
+    if ('activePanelId' in old) (part as { activePanelId?: DockPanelId }).activePanelId = old.activePanelId;
+    (part as { collapsed?: boolean }).collapsed = old.collapsed;
+  });
+}
 
 function attachMigratedPanelToLayout(
   layout: WorkspaceLayout,
@@ -2528,12 +2545,14 @@ function attachMigratedPanelToLayout(
   const anchor =
     findPanelLocation(layout, 'navigator') ?? findPanelLocation(layout, 'sub-view');
   if (anchor) {
-    return movePanelInLayout(layout, panelId, {
+    const moved = movePanelInLayout(layout, panelId, {
       side: anchor.side,
       targetColId: anchor.colId,
       targetGroupId: anchor.groupId,
       ...(anchor.cellId ? { targetCellId: anchor.cellId } : {}),
     });
+    keepOpenTabs(layout, moved, anchor);
+    return moved;
   }
   return togglePanelInLayout(layout, panelId);
 }

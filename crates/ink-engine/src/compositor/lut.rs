@@ -36,6 +36,22 @@ pub enum ParsedAdjustment {
         highlights: [f32; 3],
         preserve_luminosity: bool,
     },
+    BrightnessContrast {
+        brightness: f32,
+        contrast: f32,
+    },
+    HueSaturation {
+        hue: f32,
+        saturation: f32,
+        lightness: f32,
+    },
+    Posterize {
+        levels: u32,
+    },
+    Invert,
+    Threshold {
+        threshold: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +163,57 @@ pub fn parse_adjustment_data(val: &serde_json::Value) -> Option<ParsedAdjustment
                 highlights: parse_triple("highlights"),
                 preserve_luminosity,
             })
+        }
+        "brightness-contrast" => {
+            let brightness = obj
+                .get("brightness")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            let contrast = obj
+                .get("contrast")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            Some(ParsedAdjustment::BrightnessContrast {
+                brightness: brightness.clamp(-100.0, 100.0),
+                contrast: contrast.clamp(-100.0, 100.0),
+            })
+        }
+        "hue-saturation" => {
+            let hue = obj.get("hue").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let saturation = obj
+                .get("saturation")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            let lightness = obj
+                .get("lightness")
+                .or_else(|| obj.get("luminosity"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            Some(ParsedAdjustment::HueSaturation {
+                hue: hue.clamp(-180.0, 180.0),
+                saturation: saturation.clamp(-100.0, 100.0),
+                lightness: lightness.clamp(-100.0, 100.0),
+            })
+        }
+        "posterize" => {
+            let levels = obj
+                .get("levels")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(4.0)
+                .round()
+                .clamp(2.0, 255.0) as u32;
+            Some(ParsedAdjustment::Posterize { levels })
+        }
+        "invert" => Some(ParsedAdjustment::Invert),
+        "threshold" => {
+            let threshold = obj
+                .get("threshold")
+                .or_else(|| obj.get("level"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(128.0)
+                .round()
+                .clamp(1.0, 255.0) as u8;
+            Some(ParsedAdjustment::Threshold { threshold })
         }
         _ => None,
     }
@@ -374,10 +441,122 @@ pub fn evaluate_color_balance_pixel(
     [nr.round() as u8, ng.round() as u8, nb.round() as u8]
 }
 
+/// Builds a 256-entry Brightness/Contrast LUT matching `TonalSpec::BrightnessContrast` in `tools/filters.rs`.
+pub fn build_brightness_contrast_lut(brightness: f32, contrast: f32) -> [u8; 256] {
+    let b = (brightness.clamp(-100.0, 100.0) / 100.0) * 255.0;
+    let c_val = contrast.clamp(-100.0, 100.0);
+    let factor = (259.0 * (c_val * 2.55 + 255.0)) / (255.0 * (259.0 - c_val * 2.55)).max(1.0);
+    let mut lut = [0u8; 256];
+    for (i, v) in lut.iter_mut().enumerate() {
+        let x = i as f32 + b;
+        *v = (factor * (x - 128.0) + 128.0).round().clamp(0.0, 255.0) as u8;
+    }
+    lut
+}
+
+/// Builds a 256-entry Posterize LUT matching `TonalSpec::Posterization` in `tools/filters.rs`.
+pub fn build_posterize_lut(levels: u32) -> [u8; 256] {
+    let lv = levels.clamp(2, 255) as f32;
+    let step = 255.0 / (lv - 1.0);
+    let mut lut = [0u8; 256];
+    for (i, v) in lut.iter_mut().enumerate() {
+        let q = ((i as f32 / 255.0) * (lv - 1.0)).round() * step;
+        *v = q.round().clamp(0.0, 255.0) as u8;
+    }
+    lut
+}
+
+fn rgb_to_hsl_f32(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min).max(1e-6)
+    } else {
+        d / (max + min).max(1e-6)
+    };
+    let mut h = if (max - r).abs() < 1e-6 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-6 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    (h, s, l)
+}
+
+fn hsl_to_rgb_f32(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s <= 1e-5 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue2rgb = |mut t: f32| {
+        t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    (hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0))
+}
+
+/// Evaluates a single Hue/Saturation/Lightness pixel matching `TonalSpec::HueSaturation` in `tools/filters.rs`.
+pub fn evaluate_hue_saturation_pixel(
+    r: u8,
+    g: u8,
+    b: u8,
+    hue: f32,
+    saturation: f32,
+    lightness: f32,
+) -> [u8; 3] {
+    let dh = hue / 360.0;
+    let ds = saturation.clamp(-100.0, 100.0) / 100.0;
+    let dl = lightness.clamp(-100.0, 100.0) / 100.0;
+    let (mut h0, mut s0, mut l0) = rgb_to_hsl_f32(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    h0 = (h0 + dh).rem_euclid(1.0);
+    s0 = if ds >= 0.0 {
+        // Greys have no hue to strengthen, and nearly grey pixels hardly any.
+        (s0 + (1.0 - s0) * ds * (s0 * 10.0).min(1.0)).clamp(0.0, 1.0)
+    } else {
+        (s0 * (1.0 + ds)).clamp(0.0, 1.0)
+    };
+    l0 = if dl >= 0.0 {
+        (l0 + (1.0 - l0) * dl).clamp(0.0, 1.0)
+    } else {
+        (l0 * (1.0 + dl)).clamp(0.0, 1.0)
+    };
+    let (nr, ng, nb) = hsl_to_rgb_f32(h0, s0, l0);
+    [
+        (nr * 255.0).round().clamp(0.0, 255.0) as u8,
+        (ng * 255.0).round().clamp(0.0, 255.0) as u8,
+        (nb * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Evaluates a single Threshold pixel matching `TonalSpec::Binarization` in `tools/filters.rs`.
+pub fn evaluate_threshold_pixel(r: u8, g: u8, b: u8, threshold: u8) -> [u8; 3] {
+    let lum = r as f32 * 0.299 + g as f32 * 0.587 + b as f32 * 0.114;
+    let v = if lum >= threshold as f32 { 255 } else { 0 };
+    [v, v, v]
+}
+
 /// Builds the 256×1 RGBA8 LUT bytes and returns `(adj_mode, lut_bytes)`:
-/// - `0`: per-channel LUT (`curves`, `levels`)
+/// - `0`: per-channel LUT (`curves`, `levels`, `brightness-contrast`, `posterize`, `invert`)
 /// - `1`: luminance LUT (`gradient-map`)
-/// - `2`: analytic color-balance (also populates a neutral LUT fallback)
+/// - `2`: analytic color-balance
+/// - `3`: analytic hue-saturation
+/// - `4`: analytic threshold
 pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
     let mut out = [255u8; 1024];
     match adj {
@@ -449,6 +628,75 @@ pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
                 out[o + 3] = 255;
             }
             (2, out)
+        }
+        ParsedAdjustment::BrightnessContrast {
+            brightness,
+            contrast,
+        } => {
+            let l = build_brightness_contrast_lut(*brightness, *contrast);
+            for (i, &lv) in l.iter().enumerate() {
+                let o = i * 4;
+                out[o] = lv;
+                out[o + 1] = lv;
+                out[o + 2] = lv;
+                out[o + 3] = 255;
+            }
+            (0, out)
+        }
+        ParsedAdjustment::HueSaturation {
+            hue,
+            saturation,
+            lightness,
+        } => {
+            for i in 0..256 {
+                let [r, g, b] = evaluate_hue_saturation_pixel(
+                    i as u8,
+                    i as u8,
+                    i as u8,
+                    *hue,
+                    *saturation,
+                    *lightness,
+                );
+                let o = i * 4;
+                out[o] = r;
+                out[o + 1] = g;
+                out[o + 2] = b;
+                out[o + 3] = 255;
+            }
+            (3, out)
+        }
+        ParsedAdjustment::Posterize { levels } => {
+            let l = build_posterize_lut(*levels);
+            for (i, &lv) in l.iter().enumerate() {
+                let o = i * 4;
+                out[o] = lv;
+                out[o + 1] = lv;
+                out[o + 2] = lv;
+                out[o + 3] = 255;
+            }
+            (0, out)
+        }
+        ParsedAdjustment::Invert => {
+            for i in 0..256 {
+                let lv = (255 - i) as u8;
+                let o = i * 4;
+                out[o] = lv;
+                out[o + 1] = lv;
+                out[o + 2] = lv;
+                out[o + 3] = 255;
+            }
+            (0, out)
+        }
+        ParsedAdjustment::Threshold { threshold } => {
+            for i in 0..256 {
+                let lv = if i as u8 >= *threshold { 255 } else { 0 };
+                let o = i * 4;
+                out[o] = lv;
+                out[o + 1] = lv;
+                out[o + 2] = lv;
+                out[o + 3] = 255;
+            }
+            (4, out)
         }
     }
 }

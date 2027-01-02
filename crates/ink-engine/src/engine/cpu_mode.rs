@@ -6,6 +6,7 @@
 //! CPU-specific branch so `engine.rs` only needs small hooks.
 
 use super::*;
+use crate::compositor::PixelFilter;
 use crate::cpu::backend::{CpuBackend, CursorOverlay};
 use crate::cpu::present::PresentResult;
 use crate::cpu::stroke::{CpuStroke, CpuStrokeTarget};
@@ -464,7 +465,11 @@ impl EngineThreadState {
     /// View parameters of the next CPU frame.
     fn cpu_view_params(&self) -> CpuViewParams {
         let is_navigating = self.navigator.is_active();
-        let quality = if is_navigating || self.camera_settle_warmup_deadline_ms.is_some() {
+        // "Sharp" is nearest from 100 % up; the other settings keep this mode's usual filtering.
+        let sharp = self.display_config.pixel_filter == PixelFilter::Sharp
+            && self.camera.zoom >= 0.99
+            && self.camera.zoom * self.viewport.safe_dpr() >= 0.99;
+        let quality = if sharp || is_navigating || self.camera_settle_warmup_deadline_ms.is_some() {
             SampleQuality::Fast
         } else {
             SampleQuality::Smooth
@@ -860,7 +865,7 @@ impl EngineThreadState {
                 active.primary_tip_metrics.0,
                 active.primary_tip_metrics.1,
             );
-            emitter.set_viewport_zoom(self.camera.zoom);
+            emitter.set_viewport_zoom(active.viewport_zoom);
             let mut dabs = Vec::with_capacity(256);
             if let Some(first) = finalized_points.first() {
                 emitter.emit_initial_point(first, Some(total_len), exit_vel, &mut dabs);
@@ -1150,6 +1155,12 @@ impl EngineThreadState {
 
         let params = self.cpu_view_params();
         let cursor = self.cpu_cursor_overlay();
+        let backing = self.display_config.backing_color.map(|[r, g, b, _]| {
+            [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+        });
+        if let Some(cpu) = self.cpu.as_mut() {
+            cpu.viewport.set_backing(backing);
+        }
         if self.viewport_commit_pending {
             if let Some(cpu) = self.cpu.as_mut() {
                 cpu.presenter.mark_commit_pending();

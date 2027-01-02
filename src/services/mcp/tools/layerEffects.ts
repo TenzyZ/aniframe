@@ -58,8 +58,8 @@ export interface LayerEffectsAdapter {
   addAdjustmentLayer(docId: string, request: McpAdjustmentRequest): Promise<{ layerId: string }>;
   /** A new dedicated tone layer with `region` filled. */
   addToneLayer(docId: string, request: McpToneRequest): Promise<{ layerId: string }>;
-  /** Adds a mask that shows `region`, or everything. */
-  addMask(docId: string, layerId: string, region: McpMaskRegion | null): Promise<void>;
+  /** Adds a mask that shows `region`, pixels from `fromLayerId`, or everything. */
+  addMask(docId: string, layerId: string, region: McpMaskRegion | null, fromLayerId?: string): Promise<void>;
   paintMask(docId: string, layerId: string, region: McpMaskRegion, show: boolean): Promise<{ modified: boolean }>;
   removeMask(docId: string, layerId: string): Promise<void>;
   /** Drops the words or vectors of a layer and keeps its pixels. */
@@ -74,6 +74,8 @@ declare module '../mcpToolKit' {
 
 const effects = (tool: McpToolContext) => tool.adapter.groups.layerEffects;
 const upper = (color: unknown) => (color as string).toUpperCase();
+const hiddenNote = (adapter: McpToolContext['adapter'], layer: LayerItem) =>
+  adapter.isLayerEffectivelyVisible(layer.id) ? '' : ` "${layer.name}" is currently hidden.`;
 
 function hasPixels(layer: LayerItem, what: string): LayerItem {
   if (isFolderLikeLayer(layer) || layer.type === 'adjustment') {
@@ -135,7 +137,10 @@ const layerStyle: McpTool = {
   kind: 'write',
   async run(tool) {
     const { args, adapter, snapshot, ctx } = tool;
-    const layer = hasPixels(requireEditableLayer(adapter, snapshot, args.layerId as string), 'Layer styles');
+    const layer = hasPixels(
+      requireEditableLayer(adapter, snapshot, args.layerId as string, { allowHidden: true }),
+      'Layer styles'
+    );
     const given = (Object.keys(STYLE_KEYS) as StyleName[]).filter((name) => args[name] !== undefined);
     const removed = (args.remove as StyleName[] | undefined) ?? [];
     if (given.length + removed.length === 0) throw new ToolError('Give outline, dropShadow, outerGlow or remove.');
@@ -158,7 +163,11 @@ const layerStyle: McpTool = {
       return tool.finishWrite(`"${layer.name}" already looks like that.`, [], { layerId: layer.id }, false);
     }
     await effects(tool).patchLayer(ctx.docId, layer.id, { styles }, 'Layer Styles');
-    return tool.finishWrite(`Changed the layer styles of "${layer.name}".`, [layer.id], { layerId: layer.id });
+    return tool.finishWrite(
+      `Changed the layer styles of "${layer.name}".${hiddenNote(adapter, layer)}`,
+      [layer.id],
+      { layerId: layer.id }
+    );
   },
 };
 
@@ -182,13 +191,14 @@ const maskRegion: JsonSchema = {
 const layerMask: McpTool = {
   name: 'layer_mask',
   title: 'Layer mask',
-  description: `Hide parts of a layer or folder without erasing them. add makes a mask showing everything, or only region; show and hide change an area of it; enable, disable and remove do what they say. ${COORDS}`,
+  description: `Hide parts of a layer or folder without erasing them. add makes a mask showing everything, region, or fromLayerId's pixels; show and hide change an area; enable, disable and remove do what they say. ${COORDS}`,
   schema: objectSchema(
     {
       expectedRevision: revision,
       layerId,
       action: { type: 'string', enum: ['add', 'show', 'hide', 'enable', 'disable', 'remove'] },
       region: maskRegion,
+      fromLayerId: { ...layerId, description: 'add only: shape the new mask from this layer’s painted pixels instead of region.' },
     },
     ['expectedRevision', 'layerId', 'action']
   ),
@@ -198,6 +208,13 @@ const layerMask: McpTool = {
     const layer = requireEditableLayer(adapter, snapshot, args.layerId as string);
     const action = args.action as 'add' | 'show' | 'hide' | 'enable' | 'disable' | 'remove';
     const area = parseRegion(args.region) as McpMaskRegion | null;
+    const fromLayerId = args.fromLayerId as string | undefined;
+    if (fromLayerId !== undefined && action !== 'add') {
+      throw new ToolError('fromLayerId only applies to add.');
+    }
+    if (fromLayerId !== undefined && area) {
+      throw new ToolError('Give either fromLayerId or region, not both.');
+    }
     if (area && action !== 'add' && action !== 'show' && action !== 'hide') {
       throw new ToolError(`region does not apply to ${action}.`);
     }
@@ -209,6 +226,11 @@ const layerMask: McpTool = {
       tool.finishWrite(message, changed ? [layer.id] : [], { layerId: layer.id }, changed);
 
     if (action === 'add') {
+      if (fromLayerId !== undefined) {
+        const source = hasPixels(findLayer(snapshot, fromLayerId), 'Mask from layer');
+        await effects(tool).addMask(ctx.docId, layer.id, null, source.id);
+        return done(`Added a mask to "${layer.name}" from "${source.name}".`);
+      }
       await effects(tool).addMask(ctx.docId, layer.id, area);
       return done(`Added a mask to "${layer.name}".`);
     }
@@ -268,14 +290,17 @@ const layerTone: McpTool = {
     if (args.layerId !== undefined) {
       const extra = ['name', 'aboveLayerId', 'region'].find((key) => args[key] !== undefined);
       if (extra) throw new ToolError(`${extra} only applies to a new tone layer. Leave layerId out to make one.`);
-      const layer = hasPixels(requireEditableLayer(adapter, snapshot, args.layerId as string), 'Screentones');
+      const layer = hasPixels(
+        requireEditableLayer(adapter, snapshot, args.layerId as string, { allowHidden: true }),
+        'Screentones'
+      );
       const done = (message: string, changed = true) =>
         tool.finishWrite(message, changed ? [layer.id] : [], { layerId: layer.id }, changed);
       if (off) {
         if (settings.length > 0) throw new ToolError(`off cannot be combined with ${settings.join(', ')}.`);
         if (!layer.toneEnabled) return done(`"${layer.name}" has no screentone.`, false);
         await effects(tool).patchLayer(ctx.docId, layer.id, { toneEnabled: false }, 'Screentone');
-        return done(`Turned the screentone of "${layer.name}" off.`);
+        return done(`Turned the screentone of "${layer.name}" off.${hiddenNote(adapter, layer)}`);
       }
       const dedicated = isDedicatedToneLayer(layer);
       if (args.density !== undefined && !dedicated) {
@@ -287,7 +312,7 @@ const layerTone: McpTool = {
         { ...fields(layer), toneDensityType: dedicated ? 'specified' : 'image' },
         'Screentone'
       );
-      return done(`Set the screentone of "${layer.name}".`);
+      return done(`Set the screentone of "${layer.name}".${hiddenNote(adapter, layer)}`);
     }
 
     if (off) throw new ToolError('off needs a layerId.');
@@ -296,8 +321,8 @@ const layerTone: McpTool = {
       expand: 0, feather: 0, invert: false,
     };
     if (area.shape === 'layer_pixels') throw new ToolError('A new tone layer has no pixels yet. Use rectangle, polygon or magic_wand.');
-    if (area.shape === 'magic_wand' && !area.allLayers) {
-      throw new ToolError('A new tone layer is empty, so magic_wand needs allLayers true.');
+    if (area.shape === 'magic_wand' && !area.allLayers && !area.boundaryLayerId && !area.reference) {
+      throw new ToolError('A new tone layer is empty, so magic_wand needs allLayers, boundaryLayerId or reference.');
     }
     requireOnCanvas(tool, area);
     const aboveLayerId = (args.aboveLayerId as string | undefined) ?? null;
@@ -317,6 +342,11 @@ const ADJUSTMENT_TYPES = {
   levels: { type: 'levels', fields: ['inBlack', 'inWhite', 'gamma', 'outBlack', 'outWhite', 'channel'] },
   color_balance: { type: 'color-balance', fields: ['shadows', 'midtones', 'highlights', 'preserveLuminosity'] },
   gradient_map: { type: 'gradient-map', fields: ['stops', 'interpolation'] },
+  brightness_contrast: { type: 'brightness-contrast', fields: ['brightness', 'contrast'] },
+  hue_saturation: { type: 'hue-saturation', fields: ['hue', 'saturation', 'lightness'] },
+  posterize: { type: 'posterize', fields: ['levels'] },
+  invert: { type: 'invert', fields: [] },
+  threshold: { type: 'threshold', fields: ['threshold'] },
 } as const;
 type AdjustmentKind = keyof typeof ADJUSTMENT_TYPES;
 
@@ -356,7 +386,13 @@ function adjustmentData(kind: AdjustmentKind, args: Record<string, unknown>, bas
       return data;
     }
     case 'color-balance':
+    case 'brightness-contrast':
+    case 'hue-saturation':
+    case 'posterize':
+    case 'threshold':
       return { ...base, ...given(ADJUSTMENT_TYPES[kind].fields) };
+    case 'invert':
+      return { type: 'invert' };
     case 'gradient-map':
       return {
         ...base,
@@ -372,7 +408,7 @@ const adjustmentLayer: McpTool = {
   name: 'adjustment_layer',
   title: 'Adjustment layer',
   description:
-    'Colour-correct everything below without touching pixels: create an adjustment layer (curves, levels, color_balance or gradient_map), or change one with layerId. clipped limits it to the layer below. Fields left out keep their value. To change pixels for good use layer_adjust instead.',
+    'Colour-correct everything below without touching pixels: create a live adjustment layer (curves, levels, brightness_contrast, hue_saturation, color_balance, gradient_map, posterize, invert or threshold), or update one with layerId. clipped limits it to the layer below.',
   schema: objectSchema(
     {
       expectedRevision: revision,
@@ -397,13 +433,23 @@ const adjustmentLayer: McpTool = {
       preserveLuminosity: { type: 'boolean' },
       stops: { ...gradientStops, description: 'gradient_map: dark (0) to light (1). Stop opacity is ignored.' },
       interpolation: { type: 'string', enum: ['linear', 'smooth'] },
+      brightness: { type: 'number', minimum: -100, maximum: 100, description: 'brightness_contrast.' },
+      contrast: { type: 'number', minimum: -100, maximum: 100, description: 'brightness_contrast.' },
+      hue: { type: 'number', minimum: -180, maximum: 180, description: 'hue_saturation degrees.' },
+      saturation: { type: 'number', minimum: -100, maximum: 100, description: 'hue_saturation.' },
+      lightness: { type: 'number', minimum: -100, maximum: 100, description: 'hue_saturation.' },
+      levels: { type: 'integer', minimum: 2, maximum: 255, description: 'posterize level count.' },
+      threshold: { type: 'integer', minimum: 1, maximum: 255, description: 'threshold luminance cutoff.' },
     },
     ['expectedRevision']
   ),
   kind: 'write',
   async run(tool) {
     const { args, adapter, snapshot, ctx } = tool;
-    const existing = args.layerId === undefined ? null : requireEditableLayer(adapter, snapshot, args.layerId as string);
+    const existing =
+      args.layerId === undefined
+        ? null
+        : requireEditableLayer(adapter, snapshot, args.layerId as string, { allowHidden: true });
     if (existing && (existing.type !== 'adjustment' || !existing.adjustmentData)) {
       throw new ToolError(`"${existing.name}" is not an adjustment layer. Leave layerId out to create one.`);
     }
@@ -430,7 +476,7 @@ const adjustmentLayer: McpTool = {
       const changed = Object.keys(patch).length > 0;
       if (changed) await effects(tool).patchLayer(ctx.docId, existing.id, patch, 'Update Adjustment');
       return tool.finishWrite(
-        changed ? `Updated "${existing.name}".` : `"${existing.name}" already has these values.`,
+        changed ? `Updated "${existing.name}".${hiddenNote(adapter, existing)}` : `"${existing.name}" already has these values.`,
         [],
         { layerId: existing.id },
         changed
@@ -468,7 +514,10 @@ const layerColor: McpTool = {
   kind: 'write',
   async run(tool) {
     const { args, adapter, snapshot, ctx } = tool;
-    const layer = hasPixels(requireEditableLayer(adapter, snapshot, args.layerId as string), 'Layer colours');
+    const layer = hasPixels(
+      requireEditableLayer(adapter, snapshot, args.layerId as string, { allowHidden: true }),
+      'Layer colours'
+    );
     const tinting = args.color !== undefined || args.subColor !== undefined;
     if (args.tint === false && tinting) throw new ToolError('color and subColor do not apply when tint is false.');
     const expression = args.expression as LayerItem['expressionColor'];
@@ -490,7 +539,11 @@ const layerColor: McpTool = {
       patch.monoThreshold = (args.threshold as number | undefined) ?? layer.monoThreshold ?? 128;
     }
     await effects(tool).patchLayer(ctx.docId, layer.id, patch, expression ? 'Expression Color' : 'Color');
-    return tool.finishWrite(`Changed how "${layer.name}" shows its colours.`, [layer.id], { layerId: layer.id });
+    return tool.finishWrite(
+      `Changed how "${layer.name}" shows its colours.${hiddenNote(adapter, layer)}`,
+      [layer.id],
+      { layerId: layer.id }
+    );
   },
 };
 
@@ -514,6 +567,3 @@ const layerRasterize: McpTool = {
 };
 
 export const layerEffectsTools: McpTool[] = [layerStyle, layerMask, layerTone, adjustmentLayer, layerColor, layerRasterize];
-
-export const layerEffectsGuide =
-  'EFFECTS: These leave pixels alone and can be changed later: layer_style (outline, shadow, glow), layer_mask (hide instead of erase), layer_tone (manga screentone; a tone layer is shaped with fill_polygon and region_edit, not brushes), adjustment_layer (grade everything below, or only the layer below with clipped) and layer_color (tint, grey, monochrome). layer_rasterize turns text into paint.';

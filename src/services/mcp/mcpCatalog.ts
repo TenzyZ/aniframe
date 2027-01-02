@@ -5,6 +5,7 @@
  */
 import { ALL_BLEND_MODES } from '../../types/editor';
 import { compactPoint, geometryFields, geometrySchema } from './compactGeometry';
+import { GUIDE_TOPICS } from './guide';
 import type { McpToolDefinition } from './mcpIpc';
 import {
   COORDS,
@@ -33,11 +34,12 @@ import {
 } from './mcpSchema';
 import type { McpCanvasOptions } from './mcpToolKit';
 import { MCP_TOOL_MODULES } from './tools';
+import { backingSchema, pixelsSchema } from './tools/raster';
 
 export { MCP_BRUSH_CATEGORIES, MCP_LIMITS, validateAgainstSchema } from './mcpSchema';
 export type { McpBrushCategory } from './mcpSchema';
 
-export const MCP_BRUSHES = ['brush', 'pencil', 'pen', 'airbrush', 'eraser'] as const;
+export const MCP_BRUSHES = ['brush', 'pencil', 'pen', 'ink', 'airbrush', 'eraser'] as const;
 export type McpBrush = (typeof MCP_BRUSHES)[number];
 
 export const ADJUSTMENTS = [
@@ -74,6 +76,7 @@ const BUILTIN_WRITE_TOOLS = [
   'layer_clear',
   'layer_delete',
   'cel_create',
+  'cel_assign',
   'cel_duplicate',
   'cel_hold',
   'cel_move',
@@ -160,6 +163,7 @@ function batchSchema(tools: readonly string[]): JsonSchema {
             tool: { type: 'string', enum: tools },
             arguments: { type: 'object', description: "The tool's own arguments, without expectedRevision." },
             as: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_-]{0,39}$', description: 'Name for the layer this step makes.' },
+            cursor: { type: 'integer', minimum: 1, maximum: 4, description: 'Which of your 4 cursors does this step. Cursors move at the same time.' },
           },
           ['tool', 'arguments']
         ),
@@ -172,15 +176,17 @@ function batchSchema(tools: readonly string[]): JsonSchema {
 const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   {
     name: 'aniframe_guide',
-    description: 'Read the Aniframe workflow before drawing: choose a canvas, use brushes and colours, or turn storyboard poses into timed keyframes and in-betweens.',
-    schema: objectSchema({}),
+    description: `Read once before the first edit for the workflow and rules, or pick a topic: ${GUIDE_TOPICS.join(', ')}.`,
+    schema: objectSchema({
+      topic: { type: 'string', enum: GUIDE_TOPICS },
+    }),
   },
   {
     name: 'canvas_state',
-    description:
-      'Call first, and again after a rejected write: the document size, layers, animation and revision, or needsCanvas. Do canvas work only with Aniframe tools, not with scripts or desktop automation.',
+    description: 'Call once at the start (replies carry the revision): size, layers, animation, revision, or needsCanvas.',
     schema: objectSchema({
-      layersFrom: { type: 'integer', minimum: 0, description: 'Only to read more layers, as layersTruncated says.' },
+      layersFrom: { type: 'integer', minimum: 0, description: 'Read next layer page.' },
+      detail: { type: 'string', enum: ['short', 'full'] },
     }),
   },
   {
@@ -203,6 +209,9 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
         maximum: MCP_LIMITS.maxPreviewSize,
         description: `Longest side of the preview in pixels. Defaults to ${MCP_LIMITS.defaultPreviewSize}.`,
       },
+      enlarge: { type: 'number', minimum: 1, maximum: 8, description: 'Crop zoom. Default 8.' },
+      pixels: pixelsSchema,
+      backing: backingSchema,
     }),
   },
   {
@@ -251,7 +260,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   {
     name: 'brush_list',
     description:
-      "List the artist's brushes; pass an id as brushId in draw_strokes. Agent strokes use a brush's tip, pressure and grain, not its wet mixing.",
+      "List the artist's brushes; pass an id as brushId in draw_strokes. Brushes with simplified list GPU-only features omitted on agent strokes.",
     schema: objectSchema({
       category: { type: 'string', enum: MCP_BRUSH_CATEGORIES, description: 'Leave out for every category.' },
     }),
@@ -273,13 +282,13 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
               tool: {
                 type: 'string',
                 enum: MCP_BRUSHES,
-                description: 'brush (default): pressure width; pencil: graphite on paper at 65% opacity, for sketching and hatching; pen: firm nib with a 70% pressure floor; airbrush: soft edge that builds up slowly, for shading and glow; eraser: removes paint.',
+                description: 'brush (default): pressure width; pencil: graphite on paper, 65% opacity unless you give one, for sketching and hatching; pen: firm nib with a 70% pressure floor; ink: solid black line with sharp corners, for line art; airbrush: soft edge that builds up slowly, for shading and glow; eraser: removes paint.',
               },
               brushId: {
                 type: 'string',
                 minLength: 1,
                 maxLength: 200,
-                description: 'Paint with this brush from brush_list. With tool eraser it erases with that brush.',
+                description: 'Paint with this brush from brush_list. With tool eraser it erases with that brush. shadow-blue, highlight-red and midtone-green ink colour trace lines.',
               },
               color: paintColor,
               size: {
@@ -288,7 +297,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
                 maximum: MCP_LIMITS.maxBrushSize,
                 description: 'Brush diameter in document pixels.',
               },
-              opacity: { ...unitInterval, description: 'Stroke opacity 0..1. Defaults to 1.' },
+              opacity: { ...unitInterval, description: 'Stroke opacity 0..1. Defaults to 1; pencil 0.65.' },
               points: {
                 type: 'array',
                 minItems: 1,
@@ -296,6 +305,14 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
                 items: compactPoint,
                 description: 'Points the line passes through, in drawing order. Or give geometryId.',
               },
+              taper: {
+                type: 'array',
+                minItems: 2,
+                maxItems: 2,
+                items: { type: 'number', minimum: 0, maximum: MCP_LIMITS.maxCoordinate },
+                description: 'ink: [start,end] length of the thinned ends in px. Default short; [0,0] blunt.',
+              },
+              stabilize: { type: 'number', minimum: 0, maximum: 100, description: 'ink: smooths shaky points.' },
               ...geometryFields,
             },
             ['size']
@@ -364,7 +381,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   },
   {
     name: 'fill_area',
-    description: `Flood-fill the enclosed area at a point, like the paint bucket. For line art, paint a layer below it with the line layer as boundaryLayerId; otherwise every visible layer bounds the fill (referAllLayers, default true). ${COORDS}`,
+    description: `Flood-fill one area for shapes without line art or a single spot. To colour a sketch, use regions_fill. ${COORDS}`,
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -374,12 +391,13 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
         color: paintColor,
         tolerance: { type: 'integer', minimum: 0, maximum: 255, description: 'Defaults to 32.' },
         opacity: unitInterval,
-        closeGap: { type: 'integer', minimum: 0, maximum: 64, description: 'Close small gaps in line art.' },
-        boundaryLayerId: { ...layerId, description: 'Use only the lines on this layer as the edges.' },
+        closeGap: { type: 'integer', minimum: 0, maximum: 64, description: 'Close line gaps.' },
+        boundaryLayerId: { ...layerId, description: 'Layer or folder for edges.' },
         expand: {
           type: 'integer', minimum: 0, maximum: 32,
-          description: 'Grow the filled area under the lines, in pixels, so no gap shows. Try 2.',
+          description: 'Grow under lines (px).',
         },
+        reference: { type: 'boolean' },
         referAllLayers: { type: 'boolean' },
       },
       ['expectedRevision', 'layerId', 'x', 'y']
@@ -387,7 +405,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   },
   {
     name: 'fill_polygon',
-    description: `Fill the outline through the given points with a flat colour, like the lasso fill. Good for blocking in shadows and colour areas without line art. ${COORDS}`,
+    description: `Fill a polygon for shapes without line art. To colour a sketch, use regions_fill. ${COORDS}`,
     schema: objectSchema(
       { expectedRevision: revision, layerId, points: compactPolygonPoints(3), color: paintColor, opacity: unitInterval },
       ['expectedRevision', 'layerId', 'points']
@@ -504,7 +522,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   {
     name: 'layer_update',
     description:
-      "Change an unlocked layer's name, visibility, opacity, blend mode, alphaLocked or clipped. alphaLocked keeps paint inside what is there and clipped shows the layer only over the one below, for shading.",
+      "Change an unlocked layer's name, visibility, opacity, blend mode, alphaLocked, clipped or isReference (its lines bound fills and selections that read reference layers). alphaLocked keeps paint inside what is there and clipped shows the layer only over the one below, for shading.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -515,6 +533,7 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
         blendMode: { type: 'string', enum: ALL_BLEND_MODES, description: 'pass-through is for folders only.' },
         alphaLocked: { type: 'boolean' },
         clipped: { type: 'boolean' },
+        isReference: { type: 'boolean' },
       },
       ['expectedRevision', 'layerId']
     ),
@@ -588,15 +607,30 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
     schema: objectSchema({ expectedRevision: revision, frame, track: celTrack }, ['expectedRevision', 'frame']),
   },
   {
+    name: 'cel_assign',
+    description:
+      'Reuse an existing or unassigned cel drawing at frame without copying. Editing it changes every exposure. Later cels move along.',
+    schema: objectSchema(
+      {
+        expectedRevision: revision,
+        frame,
+        layerId,
+        duration: { type: 'integer', minimum: 1, maximum: MCP_LIMITS.maxFrames },
+        track: celTrack,
+      },
+      ['expectedRevision', 'frame', 'layerId']
+    ),
+  },
+  {
     name: 'cel_duplicate',
     description:
-      'Copy the drawing shown at a zero-based frame into a new independent cel placed right after it, so it can be edited into the next pose. Returns the new layer ID.',
+      'Copy the cel at frame into a new independent cel right after it. Returns the new layer ID.',
     schema: objectSchema({ expectedRevision: revision, frame, track: celTrack }, ['expectedRevision', 'frame']),
   },
   {
     name: 'cel_hold',
     description:
-      'Set how many frames the cel at a zero-based frame is held. Holds share one drawing. Longer holds push later cels right; shorter holds leave empty frames.',
+      'Set hold duration in frames for the cel at frame. Longer holds push later cels; shorter holds leave empty frames.',
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -610,19 +644,32 @@ const BUILTIN_TOOLS: readonly CatalogEntry[] = [
   {
     name: 'cel_move',
     description:
-      'Move the cel at a zero-based frame so it starts at toFrame, without overwriting other drawings.',
+      'Move the cel at frame to toFrame without overwriting. gap: hold (default, extends previous cel) or leave.',
     schema: objectSchema(
       {
-        expectedRevision: revision, frame, toFrame: frame, track: celTrack,
-        toTrack: { ...trackId, description: 'Move it to this track instead.' },
+        expectedRevision: revision,
+        frame,
+        toFrame: frame,
+        track: celTrack,
+        toTrack: { ...trackId, description: 'Target track.' },
+        gap: { type: 'string', enum: ['hold', 'leave'], description: 'hold (default) or leave.' },
       },
       ['expectedRevision', 'frame', 'toFrame']
     ),
   },
   {
     name: 'cel_delete',
-    description: 'Delete the cel shown at a zero-based frame with its drawing. Its frames become empty.',
-    schema: objectSchema({ expectedRevision: revision, frame, track: celTrack }, ['expectedRevision', 'frame']),
+    description:
+      'Remove the cel at frame. Keeps drawing unassigned by default (keepDrawing: true); false deletes the drawing.',
+    schema: objectSchema(
+      {
+        expectedRevision: revision,
+        frame,
+        track: celTrack,
+        keepDrawing: { type: 'boolean', description: 'Keep drawing unassigned (default true).' },
+      },
+      ['expectedRevision', 'frame']
+    ),
   },
   {
     name: 'timeline_set_length',
@@ -728,6 +775,7 @@ const BUILTIN_HINTS: Record<string, [title: string, hint?: ToolHint]> = {
   layer_transform: ['Transform layer'],
   frame_select: ['Select frame', 'idempotent'],
   cel_create: ['Create cel'],
+  cel_assign: ['Assign cel'],
   cel_duplicate: ['Duplicate cel'],
   cel_hold: ['Hold cel', 'idempotent'],
   cel_move: ['Move cel'],
@@ -812,13 +860,27 @@ function compact(value: unknown, terseRegions: boolean, nested = false, name = '
   }
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, child]) => {
-      if (key === 'description' && typeof child === 'string') return SAID_ONCE.has(child) ? [] : [[key, child]];
+      if (key === 'description' && typeof child === 'string') {
+        if (SAID_ONCE.has(child)) return [];
+        if (child === 'RGB colour as #RRGGBB. Defaults to the current foreground colour.') {
+          return [[key, 'Defaults to foreground colour.']];
+        }
+        if (child === 'Animation track ID. Defaults to main.') {
+          return [[key, 'Track ID (default main).']];
+        }
+        if (child === 'An animation track ID from canvas_state.') {
+          return [[key, 'Track ID.']];
+        }
+        return [[key, child]];
+      }
+      // Hex colour format is stated once in server instructions; runtime validation still checks pattern.
+      if (key === 'pattern' && child === '^#[0-9A-Fa-f]{6}$') return [];
       // Coordinate bounds are far outside any canvas; a value past them still gets an error.
       if ((key === 'minimum' || key === 'maximum') && Math.abs(child as number) === MCP_LIMITS.maxCoordinate) return [];
       // Unknown fields are refused anyway; saying so once per tool is enough.
       if (key === 'additionalProperties' && nested) return [];
       // IDs and revisions are copied from a result, so their length bounds tell an agent nothing.
-      if ((key === 'minLength' || key === 'maxLength') && /(^expectedRevision|Id)$/.test(name)) return [];
+      if ((key === 'minLength' || key === 'maxLength') && /(^expectedRevision|Id|Track|^track)$/.test(name)) return [];
       return [[key, compact(child, terseRegions, true, key)]];
     })
   );

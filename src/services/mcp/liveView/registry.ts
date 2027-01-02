@@ -44,23 +44,28 @@ const batchView: LiveViewer = (call) => {
     : pixelView(call);
 };
 
+/** Tools that answer with a picture of their own need no extra view here. */
+const ownPicture: LiveViewer = async () => async () => null;
+
 export const LIVE_VIEWS: Readonly<Record<string, ViewEntry>> = {
   ...each(
     pixelView,
-    'draw_strokes', 'draw_path', 'draw_shape', 'fill_area', 'fill_enclosed', 'fill_polygon', 'gradient_fill',
+    'draw_strokes', 'draw_path', 'draw_shape', 'fill_area', 'fill_enclosed', 'fill_polygon', 'regions_fill', 'gradient_fill',
     'retouch_stroke', 'liquify_stroke', 'region_edit', 'layer_adjust', 'layer_create', 'layer_update',
     'layer_duplicate', 'layer_move', 'layer_merge_down', 'layer_merge', 'layer_clear', 'layer_delete',
     'layer_transform', 'layer_warp', 'layer_style', 'layer_mask', 'layer_tone', 'layer_color', 'layer_rasterize',
     'layer_copy_region', 'adjustment_layer', 'comic_panels', 'text_add', 'text_update', 'vector_draw',
-    'vector_edit', 'svg_import', 'line_trace', 'image_import', 'cel_import', 'raster_write', 'ink_extract',
+    'vector_edit', 'svg_import', 'line_trace', 'ink_over', 'stroke_live', 'image_import', 'cel_import', 'raster_write', 'ink_extract',
     'scene3d_to_layer', 'canvas_resize', 'canvas_setup', 'ruler_set', 'storyboard_create'
   ),
+  regions_find: ownPicture,
+  ...each(ownPicture, 'gaps_find', 'reference_pin', 'video_pin', 'video_control', 'motion_plan', 'compare_guide', 'light_table', 'light_table_set', 'light_table_clear'),
   batch_edit: batchView,
   agent_undo: undoView,
   reference_place: (call) => (call.args.as === 'guide' ? guideView(call) : pixelView(call)),
   ...each(
     timelineView,
-    'cel_create', 'cel_duplicate', 'cel_hold', 'cel_move', 'cel_delete', 'timeline_set_length', 'timeline_set_fps',
+    'cel_create', 'cel_assign', 'cel_duplicate', 'cel_hold', 'cel_move', 'cel_delete', 'timeline_set_length', 'timeline_set_fps',
     'track_create', 'track_update', 'track_delete', 'onion_skin_set'
   ),
   ...each(colorView, 'color_set', 'color_pick', 'palette_create'),
@@ -73,4 +78,7 @@ export const LIVE_VIEWS: Readonly<Record<string, ViewEntry>> = {
   studio3d_set: studio3dView,
   checkpoint_create: { textOnly: 'A checkpoint is a saved copy; nothing on the canvas changes.' },
   document_save: { textOnly: 'Saving writes a file; nothing on the canvas changes.' },
+  animation_play: { textOnly: 'Playback changes what the artist sees; nothing on the canvas changes.' },
+  view_set: { textOnly: 'Moving the view changes what the artist sees; nothing on the canvas changes.' },
+  sketch_lock: { textOnly: 'Protecting a sketch locks it against agent edits; nothing on the canvas changes.' },
 };

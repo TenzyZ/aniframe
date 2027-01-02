@@ -54,9 +54,11 @@ import { mcpDrawStrokes, mcpPaintTransaction } from '../services/mcp/mcpIpc';
 import { hiddenCels } from '../services/mcp/celTargeting';
 import { listAgentBrushes, resolveAgentBrush } from '../services/mcp/mcpBrushes';
 import { getAgentExportBusy } from '../services/mcp/agentExport';
+import { usePlaybackStore } from '../utils/animationPlayback';
 import type { McpEditorAdapter, McpEditorSnapshot, McpPalette } from '../services/mcp/mcpDispatcher';
 import type { McpAdapterGroups } from '../services/mcp/mcpToolKit';
 import { mcpSession, useMcpSessionStore } from '../services/mcp/mcpSession';
+import { createLiveInkDeps, liveDrafts } from '../services/mcp/liveInk';
 import { buildCelVisibilityOverrides, trackView } from '../utils/animationEngine';
 import { createAdapterKit, newLayerBase, placeAbove, type McpEditorBridgeProps } from './mcp/adapterKit';
 import { textLayerName } from '../utils/layerNames';
@@ -69,6 +71,9 @@ import { createFilesAdapter } from './mcp/filesAdapter';
 import { createRasterAdapter } from './mcp/rasterAdapter';
 import { createVectorAdapter } from './mcp/vectorAdapter';
 import { createCopyRegionAdapter } from './mcp/copyRegionAdapter';
+import { createViewAdapter } from './mcp/viewAdapter';
+import { useAgentCamera } from './useAgentCamera';
+import type { AgentCamera } from '../services/mcp/agentCamera';
 
 export type { CelActionResult, McpEditorBridgeProps } from './mcp/adapterKit';
 
@@ -101,7 +106,10 @@ function accessCheck(): () => void {
   };
 }
 
-export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridgeProps>): McpEditorAdapter {
+export function createMcpEditorAdapter(
+  propsRef: MutableRefObject<McpEditorBridgeProps>,
+  camera: { current: AgentCamera | null } = { current: null }
+): McpEditorAdapter {
   const kit = createAdapterKit(propsRef);
   const {
     props, layerById, ensureActive, withRegion, setLayers, dropRemovedLayers, requireResult,
@@ -118,6 +126,13 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
     raster: createRasterAdapter(kit),
     vector: createVectorAdapter(kit),
     copyRegion: createCopyRegionAdapter(kit),
+    view: createViewAdapter(kit, camera),
+    live: {
+      ink: createLiveInkDeps(
+        () => propsRef.current.viewportRef?.current ?? null,
+        () => mcpSession.getState().live !== false
+      ),
+    },
   };
 
   return {
@@ -150,6 +165,7 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
         layers: props().layersRef.current,
         activeLayerId: liveActiveLayerId(),
         timeline: currentTimeline(),
+        hasSavedFile: Boolean(doc.savedFileInfo || doc.sourcePath),
       };
     },
 
@@ -165,14 +181,17 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
       return at < 0 ? null : at;
     },
 
-    async getBusyReason(creating = false) {
+    async getBusyReason(creating = false, stoppingPlayback = false) {
       const p = props();
       if (!creating && !isNativeCanvasActive()) return 'The canvas engine is still starting.';
       if (p.isDrawingRef.current || recoveryService.isStrokeInProgress()) return ARTIST_DRAWING;
       if (selectIsAnyModalOpen(useUiStore.getState(), p.isCollabModalOpen)) return 'A dialog is open in Aniframe. Ask the artist to answer it.';
       if (p.transformSession?.active) return 'The artist is transforming a layer. Ask them to apply or cancel it.';
       if (p.selection) return 'A selection is active. Ask the artist to deselect it.';
-      if (currentTimeline()?.isPlaying) return 'The animation is playing. Ask the artist to stop it.';
+      // `animation_play stop` must get through. A play just asked for counts before it starts.
+      const asked = usePlaybackStore.getState().play?.docId === useDocumentStore.getState().activeDocumentId;
+      if (!stoppingPlayback && asked) return 'The animation is playing. Stop it with animation_play.';
+      if (!stoppingPlayback && currentTimeline()?.isPlaying) return 'The animation is playing. Ask the artist to stop it.';
       if (p.isCollabActive) return 'Agent edits are paused during a live collaboration session. Ask the artist to end it.';
       if (await isNativeStrokeActive()) return ARTIST_DRAWING;
       return getAgentExportBusy();
@@ -262,13 +281,19 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
 
     async drawStrokes(ctx, layerId, strokes, tips = []) {
       ensureActive(ctx.docId);
-      return mcpDrawStrokes({ ...ctx, layerId, strokes, ...(tips.length > 0 ? { tips } : {}) });
+      const drafts = liveDrafts(ctx.requestId);
+      return mcpDrawStrokes({
+        ...ctx, layerId, strokes, ...(tips.length > 0 ? { tips } : {}), ...(drafts.length > 0 ? { drafts } : {}),
+      });
     },
 
     async paintTransaction({ sessionId, requestId, docId, historyKey, operations, tips }) {
       ensureActive(docId);
       // Listed by hand: the native command refuses fields it does not know, such as clientId.
-      return mcpPaintTransaction({ sessionId, requestId, docId, historyKey, operations, tips });
+      const drafts = liveDrafts(requestId);
+      return mcpPaintTransaction({
+        sessionId, requestId, docId, historyKey, operations, tips, ...(drafts.length > 0 ? { drafts } : {}),
+      });
     },
 
     async drawPath(docId, path) {
@@ -403,7 +428,7 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
           areaScale: fill.expand,
           opacity: fill.opacity,
           antiAlias: true,
-          referMode: fill.referAllLayers ? 'refer-all' : 'refer-active',
+          referMode: fill.reference ? 'refer-reference' : fill.referAllLayers ? 'refer-all' : 'refer-active',
           boundaryLayerId: fill.boundaryLayerId,
           layerId: fill.layerId,
           // Drawings of other frames are not part of the picture being filled.
@@ -624,13 +649,13 @@ export function createMcpEditorAdapter(propsRef: MutableRefObject<McpEditorBridg
       return runCelAction(docId, 'duplicate-after', frame, track);
     },
 
-    async deleteCel(docId, frame, track) {
+    async deleteCel(docId, frame, track, keepDrawing = true) {
       ensureActive(docId);
       const allowed = accessCheck();
       await waitForFreshHandlers();
       allowed();
       ensureActive(docId);
-      await requireResult(props().removeAnimationCel(frame, track) ?? null, 'This document has no animation timeline.');
+      await requireResult(props().removeAnimationCel(frame, track, keepDrawing) ?? null, 'This document has no animation timeline.');
     },
 
     async undoTo(docId, historyIndex, guard) {
@@ -685,13 +710,34 @@ export async function checkpointAgentEditsIfSafe(): Promise<void> {
   if (ok && mcpSession.getState().sessionId === sessionId) mcpSession.markCheckpointed();
 }
 
+/** How long after its last call an agent's run counts as finished. */
+export const AGENT_RUN_IDLE_MS = 5000;
+
+/** Runs `onEnd` once no agent call has started for a while. Returns how to stop watching. */
+export function watchAgentRunEnd(onEnd: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const off = mcpSession.subscribeCall((event) => {
+    clearTimeout(timer);
+    if (event.phase === 'end') timer = setTimeout(onEnd, AGENT_RUN_IDLE_MS);
+  });
+  return () => {
+    clearTimeout(timer);
+    off();
+  };
+}
+
 export function useMcpEditorBridge(props: McpEditorBridgeProps): void {
   const propsRef = useRef(props);
   propsRef.current = props;
 
-  const adapter = useMemo(() => createMcpEditorAdapter(propsRef), []);
+  // Before the session starts below, so that no call goes unseen.
+  const camera = useAgentCamera(props.navigation, props.viewportRef);
+  const adapter = useMemo(() => createMcpEditorAdapter(propsRef, camera), [camera]);
 
   useEffect(() => watchArtistInput(), []);
+
+  // A finished run gets a recovery snapshot without waiting for the idle timer.
+  useEffect(() => watchAgentRunEnd(() => void checkpointAgentEditsIfSafe()), []);
 
   useEffect(() => {
     mcpSession.setAdapter(adapter);

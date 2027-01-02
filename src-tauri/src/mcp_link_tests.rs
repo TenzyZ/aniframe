@@ -300,10 +300,12 @@ async fn the_helper_tells_clients_when_to_use_aniframe() {
         // Early in the text, so a client that cuts it still has them.
         let at = text.find(sentence).expect(sentence);
         assert!(
-            at < text.find("Start with canvas_state").unwrap(),
+            at < text.find("Call canvas_state once").unwrap(),
             "{sentence}"
         );
     }
+    assert!(text.contains("ink_over") && text.contains("look both"));
+    assert!(text.contains("4 cursors") && text.contains("regions_find") && text.contains("regions_fill"));
     assert!(text.contains("storyboard") && !text.contains("allow access again"));
     let tools = client.request("tools/list", json!({})).await;
     let open = &tools["result"]["tools"][0];
@@ -453,4 +455,92 @@ async fn a_client_does_not_reopen_the_app_after_the_artist_turned_access_off() {
     let (text, error) = client.call("aniframe_open").await;
     assert!(error && text.contains("turned off agent access"), "{text}");
     assert_eq!(launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn five_calls_at_once_run_four_and_queue_the_fifth() {
+    let _g = SERIAL.lock().await;
+    let file = temp_file("five-at-once");
+    let (tx, rx) = std::sync::mpsc::channel::<McpRequestEvent>();
+    struct Collector(std::sync::Mutex<std::sync::mpsc::Sender<McpRequestEvent>>);
+    impl McpEvents for Collector {
+        fn request(&self, event: &McpRequestEvent) -> Result<(), String> {
+            self.0.lock().unwrap().send(event.clone()).unwrap();
+            Ok(())
+        }
+        fn stopped(&self, _: &McpStoppedEvent) {}
+    }
+    let session = mcp_server::start_link_session(
+        file.clone(),
+        catalog(&[]),
+        Arc::new(Collector(std::sync::Mutex::new(tx))),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap()
+    .session_id;
+
+    let mut client = Client::without_launch(&file);
+    for id in 1..=5 {
+        client
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "draw_strokes", "arguments": { "n": id } }
+            }))
+            .await;
+    }
+
+    // Exactly 4 calls enter the interface queue concurrently; the 5th waits for a slot.
+    let mut first_four = Vec::new();
+    for _ in 0..4 {
+        first_four.push(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("four calls should be in flight at once"),
+        );
+    }
+    assert!(
+        rx.recv_timeout(Duration::from_millis(120)).is_err(),
+        "fifth call must wait until one of the four finishes"
+    );
+
+    // Answer the first call; the 5th call immediately enters.
+    let first = first_four.remove(0);
+    assert!(mcp_server::claim(&first.session_id, &first.request_id));
+    mcp_server::respond(
+        &first.session_id,
+        &first.request_id,
+        json!({ "content": [{ "type": "text", "text": format!("ok-{}", first.arguments["n"]) }] }),
+    )
+    .unwrap();
+
+    let fifth = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("fifth call should enter once a slot frees");
+    first_four.push(fifth);
+    for ev in first_four {
+        assert!(mcp_server::claim(&ev.session_id, &ev.request_id));
+        mcp_server::respond(
+            &ev.session_id,
+            &ev.request_id,
+            json!({ "content": [{ "type": "text", "text": format!("ok-{}", ev.arguments["n"]) }] }),
+        )
+        .unwrap();
+    }
+
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let reply = client.read().await;
+        assert!(reply["result"]["isError"].is_null(), "{reply}");
+        seen.push(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    seen.sort();
+    assert_eq!(seen, vec!["ok-1", "ok-2", "ok-3", "ok-4", "ok-5"]);
+    assert!(mcp_server::stop_session(Some(&session)));
 }

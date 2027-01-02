@@ -58,6 +58,7 @@ const CLEARABLE_FIELDS_SET = new Set<LayerClearableField>([
   'alphaLocked',
   'clipped',
   'isReference',
+  'isPicture',
   'colorLabel',
   'isToneLayer',
   'toneEnabled',
@@ -109,6 +110,7 @@ const SYNCED_LAYER_KEYS: ReadonlyArray<keyof WireLayerItem> = [
   'clipped',
   'parentId',
   'isReference',
+  'isPicture',
   'colorLabel',
   'isToneLayer',
   'toneEnabled',
@@ -299,6 +301,7 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
     out.parentId = src.parentId === null ? null : safeString(src.parentId, 256) || null;
   }
   if (typeof src.isReference === 'boolean') out.isReference = src.isReference;
+  if (typeof src.isPicture === 'boolean') out.isPicture = src.isPicture;
   if (typeof src.colorLabel === 'string') {
     const normalizedLabel = normalizeLayerColorLabel(src.colorLabel);
     if (normalizedLabel) out.colorLabel = normalizedLabel;
@@ -374,7 +377,12 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
       (safeAdj.type === 'curves' ||
         safeAdj.type === 'gradient-map' ||
         safeAdj.type === 'levels' ||
-        safeAdj.type === 'color-balance')
+        safeAdj.type === 'color-balance' ||
+        safeAdj.type === 'brightness-contrast' ||
+        safeAdj.type === 'hue-saturation' ||
+        safeAdj.type === 'posterize' ||
+        safeAdj.type === 'invert' ||
+        safeAdj.type === 'threshold')
     ) {
       out.adjustmentData = safeAdj;
     }

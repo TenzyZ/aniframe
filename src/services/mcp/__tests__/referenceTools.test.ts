@@ -62,7 +62,7 @@ function setup() {
     afterAgentEdit: vi.fn(),
     groups: { raster, files },
   } as unknown as McpEditorAdapter;
-  const options = { get references() { return editor.references; } };
+  const options = { get references() { return editor.references; }, pictures: true };
   const run = (name: string, args: Record<string, unknown> = {}) => dispatchMcpTool(ctx, name, args, adapter, options);
   const place = async (args: Record<string, unknown>) =>
     run('reference_place', { expectedRevision: computeMcpRevision(snapshot, await adapter.getHistoryKey('doc-1')), ...args });

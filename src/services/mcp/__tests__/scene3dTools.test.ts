@@ -246,6 +246,12 @@ describe('studio3d tools', () => {
       panelOpen: true,
       items: [{ id: 'head-1', model: 'egg' }],
       lightingPreset: 'studio-three-point',
+      material: {
+        celShadowColor: '#6f6c82',
+        celSoftness: 0.08,
+        exactColors: false,
+        rimIntensity: 0.16,
+      },
     });
     expect((res.structuredContent as any).lightingPresets).toContain('chiaroscuro-bw');
   });
@@ -261,6 +267,40 @@ describe('studio3d tools', () => {
       material: { preset: undefined, patch: { celEnabled: true } },
       camera: { yaw: -30 },
     });
+  });
+
+  it('passes celShadowColor, celSoftness 0, exactColors, rimIntensity and openPanel false', async () => {
+    const { call, scene3d } = setup();
+    const res = await call('studio3d_set', {
+      openPanel: false,
+      material: {
+        cel: true,
+        celSteps: 2,
+        celShadowColor: '#334455',
+        celSoftness: 0,
+        exactColors: true,
+        rimIntensity: 0,
+      },
+    });
+    expect(res.isError).toBeUndefined();
+    expect(scene3d.studioApply).toHaveBeenCalledWith('doc-1', {
+      openPanel: false,
+      rimIntensity: 0,
+      material: {
+        preset: undefined,
+        patch: {
+          celEnabled: true,
+          celSteps: 2,
+          celShadowColor: '#334455',
+          celSoftness: 0,
+          exactColors: true,
+        },
+      },
+    });
+
+    expect(error(await call('studio3d_set', { material: { celSoftness: -0.01 } }))).toMatch(/at least 0/i);
+    expect(error(await call('studio3d_set', { material: { celSoftness: 0.35 } }))).toMatch(/at most 0\.3/i);
+    expect(error(await call('studio3d_set', { material: { rimIntensity: 2 } }))).toMatch(/at most 1\.5/i);
   });
 
   it('refuses unknown or locked things before changing any', async () => {

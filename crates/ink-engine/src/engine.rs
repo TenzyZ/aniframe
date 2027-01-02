@@ -34,6 +34,7 @@ use crate::types::{
     BrushParams, CameraState, CursorConfig, CursorRotationSource, CursorShape, EngineCommand,
     EngineDiagnostics, EngineEvent, GpuInitPreferences, InteractionPolicy, ModifierAction,
     NativeInputSample, NativeNavEvent, SurfaceTarget, ThumbnailUpdate, ViewportRect, WheelNavMode,
+    INPUT_BACKEND_SECOND_VIEW,
 };
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::RwLock;
@@ -958,6 +959,7 @@ struct ActiveGpuStroke {
     doc_id: String,
     layer_id: String,
     stroke_seed: u64,
+    viewport_zoom: f32,
     brush: NativeBrushConfig,
     mono_layer: bool,
     is_mask_stroke: bool,
@@ -2074,6 +2076,9 @@ impl EngineThreadState {
     /// styluses against spurious rotation on rotated canvases.
     #[inline]
     fn transform_sample_tilt_twist(&self, sample: &NativeInputSample) -> (f32, f32, f32) {
+        if sample.backend == INPUT_BACKEND_SECOND_VIEW {
+            return (sample.tilt_x, sample.tilt_y, sample.twist);
+        }
         let brush = self
             .active_gpu_stroke
             .as_ref()
@@ -2312,6 +2317,12 @@ impl EngineThreadState {
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ (sample.timestamp_ms.to_bits());
 
+        let stroke_zoom = if sample.backend == INPUT_BACKEND_SECOND_VIEW {
+            1.0
+        } else {
+            self.camera.zoom
+        };
+
         let primary_metrics = self.brush_tip_metrics(&stroke_brush);
         let mut primary_emitter = StrokeDabEmitter::new(
             stroke_brush.clone(),
@@ -2319,7 +2330,7 @@ impl EngineThreadState {
             primary_metrics.0,
             primary_metrics.1,
         );
-        primary_emitter.set_viewport_zoom(self.camera.zoom);
+        primary_emitter.set_viewport_zoom(stroke_zoom);
 
         // Dual brush (the secondary tip masks the primary on the GPU) is not painted on the CPU.
         let secondary_cfg = if cpu_mode {
@@ -2336,7 +2347,7 @@ impl EngineThreadState {
                     sm.0,
                     sm.1,
                 );
-                se.set_viewport_zoom(self.camera.zoom);
+                se.set_viewport_zoom(stroke_zoom);
                 (Some(sm), Some(se))
             } else {
                 (None, None)
@@ -2367,7 +2378,7 @@ impl EngineThreadState {
             self.renderer
                 .set_natural_paint_stroke_rand_offset(grain_offset);
             let mut simulator = BristleRibbonSimulator::new(&stroke_brush, stroke_seed as u32);
-            simulator.set_viewport_zoom(self.camera.zoom);
+            simulator.set_viewport_zoom(stroke_zoom);
             ActiveStrokeKind::NaturalPaint {
                 simulator,
                 before_impasto_tiles: HashMap::with_capacity(16),
@@ -2393,7 +2404,7 @@ impl EngineThreadState {
             );
             let (tw, th, sub_c) = self.renderer.resolve_ribbon_tip_dims(&stroke_brush);
             let mut primary = RibbonMeshBuilder::new(tw, th, sub_c, stroke_seed);
-            primary.set_viewport_zoom(self.camera.zoom);
+            primary.set_viewport_zoom(stroke_zoom);
             let (secondary, secondary_cfg) =
                 if let Some(sec_cfg) = stroke_brush.build_secondary_brush_config() {
                     if sec_cfg.is_ribbon {
@@ -2404,7 +2415,7 @@ impl EngineThreadState {
                             ssub,
                             stroke_seed ^ 0xA5A5_5A5A_F0F0_0F0F,
                         );
-                        sec.set_viewport_zoom(self.camera.zoom);
+                        sec.set_viewport_zoom(stroke_zoom);
                         (Some(sec), Some(Box::new(sec_cfg)))
                     } else {
                         (None, None)
@@ -2450,7 +2461,7 @@ impl EngineThreadState {
             smoothing: stroke_brush.smoothing,
             enable_flick_taper: stroke_brush.enable_flick_taper,
             natural_pressure_tips: stroke_brush.natural_pressure_tips(),
-            zoom: self.camera.zoom.max(0.05) as f64,
+            zoom: stroke_zoom.max(0.05) as f64,
             straight_ruler: self.straight_ruler.clone(),
             perspective_ruler: self.perspective_ruler.clone(),
         };
@@ -2490,6 +2501,7 @@ impl EngineThreadState {
             doc_id,
             layer_id,
             stroke_seed,
+            viewport_zoom: stroke_zoom,
             brush: stroke_brush,
             mono_layer,
             is_mask_stroke,
@@ -3069,7 +3081,7 @@ impl EngineThreadState {
                         active.primary_tip_metrics.0,
                         active.primary_tip_metrics.1,
                     );
-                    p_emitter.set_viewport_zoom(self.camera.zoom);
+                    p_emitter.set_viewport_zoom(active.viewport_zoom);
                     let mut s_emitter = active.brush.build_secondary_brush_config().map(|sec_cfg| {
                         let sm = active.secondary_tip_metrics.unwrap_or((1, 1.0));
                         let mut se = StrokeDabEmitter::new(
@@ -3078,7 +3090,7 @@ impl EngineThreadState {
                             sm.0,
                             sm.1,
                         );
-                        se.set_viewport_zoom(self.camera.zoom);
+                        se.set_viewport_zoom(active.viewport_zoom);
                         se
                     });
 
@@ -3205,7 +3217,7 @@ impl EngineThreadState {
                     let (tw, th, sub_c) = self.renderer.resolve_ribbon_tip_dims(&active.brush);
                     let mut p_builder =
                         RibbonMeshBuilder::new(tw, th, sub_c, active.stroke_seed);
-                    p_builder.set_viewport_zoom(self.camera.zoom);
+                    p_builder.set_viewport_zoom(active.viewport_zoom);
                     let mut p_verts = Vec::with_capacity(pts.len() * 6);
                     let _ = p_builder.push_points_with_taper(
                         &pts,
@@ -3226,7 +3238,7 @@ impl EngineThreadState {
                                 ssub,
                                 active.stroke_seed ^ 0xA5A5_5A5A_F0F0_0F0F,
                             );
-                            s_builder.set_viewport_zoom(self.camera.zoom);
+                            s_builder.set_viewport_zoom(active.viewport_zoom);
                             s_verts.reserve(pts.len() * 6);
                             let _ = s_builder.push_points_with_taper(
                                 &pts,
@@ -3281,7 +3293,7 @@ impl EngineThreadState {
                         .set_natural_paint_stroke_rand_offset(grain_offset);
                     let mut sim =
                         BristleRibbonSimulator::new(&active.brush, active.stroke_seed as u32);
-                    sim.set_viewport_zoom(self.camera.zoom);
+                    sim.set_viewport_zoom(active.viewport_zoom);
                     sim.set_finalize_taper(Some(total_len), exit_vel);
                     let mut capsules = Vec::with_capacity(pts.len() * 8);
                     sim.step_points(&pts, &active.brush, &mut capsules);
@@ -5030,11 +5042,75 @@ impl EngineThreadState {
         }
     }
 
+    /// Processes a document-space second-view stroke sample (`INPUT_BACKEND_SECOND_VIEW`):
+    /// `phys_x`/`phys_y` are document pixels and tilt/twist are already in document space.
+    /// No cursor, navigator, viewport conversion, modifier navigation, or occlusion check runs.
+    fn process_view_stroke_sample(&mut self, sample: NativeInputSample) -> bool {
+        if !sample.phys_x.is_finite() || !sample.phys_y.is_finite() {
+            return false;
+        }
+        let doc_x = sample.phys_x as f64;
+        let doc_y = sample.phys_y as f64;
+
+        match sample.phase {
+            1 => {
+                // Must not start while another backend owns an active stroke.
+                if self.is_any_stroke_active()
+                    && self.active_stroke_backend != INPUT_BACKEND_SECOND_VIEW
+                {
+                    return false;
+                }
+                if !self.hit_test.should_capture_view_stroke() {
+                    return false;
+                }
+                if self.is_any_stroke_active() {
+                    self.commit_or_defer_active_stroke(sample.timestamp_ms);
+                    if self.inside_acquired_frame {
+                        return true;
+                    }
+                }
+                self.newest_input_timestamp_ms = sample.timestamp_ms;
+                let shift_held = (sample.buttons & 0x0100) != 0;
+                let straight_line_anchor =
+                    shift_held && self.policy.modifier_keys.shift == ModifierAction::StraightLine;
+                self.begin_native_gpu_stroke(doc_x, doc_y, sample, false, straight_line_anchor);
+                self.active_stroke_backend = if self.is_any_stroke_active() {
+                    INPUT_BACKEND_SECOND_VIEW
+                } else {
+                    0
+                };
+                self.active_mouse_stroke_start = None;
+            }
+            2 => {
+                if self.is_any_stroke_active()
+                    && self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW
+                {
+                    if sample.timestamp_ms > self.newest_input_timestamp_ms {
+                        self.newest_input_timestamp_ms = sample.timestamp_ms;
+                    }
+                    self.push_native_gpu_stroke_move(doc_x, doc_y, sample);
+                }
+            }
+            3 | 4 => {
+                if self.is_any_stroke_active()
+                    && self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW
+                {
+                    self.commit_or_defer_active_stroke(sample.timestamp_ms);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
     /// Processes a single stylus or mouse input sample.
     /// Returns `true` (`deferred_for_replay`) when `inside_acquired_frame` deferred an active
     /// stroke commit before processing a new `phase == 1` sample, signaling the caller to keep
     /// this sample unconsumed so it replays immediately after post-present commit completes.
     fn process_tablet_sample(&mut self, sample: NativeInputSample) -> bool {
+        if sample.backend == INPUT_BACKEND_SECOND_VIEW {
+            return self.process_view_stroke_sample(sample);
+        }
         if sample.backend == 1 || sample.backend == 2 {
             self.last_tablet_sample_ms = sample.timestamp_ms;
             if sample.backend == 1 {
@@ -5172,7 +5248,9 @@ impl EngineThreadState {
         }
 
         if self.navigator.is_active() {
-            if self.is_any_stroke_active() {
+            if self.is_any_stroke_active()
+                && self.active_stroke_backend != INPUT_BACKEND_SECOND_VIEW
+            {
                 self.commit_or_defer_active_stroke(sample.timestamp_ms);
             }
             return false;
@@ -5209,6 +5287,12 @@ impl EngineThreadState {
 
         match sample.phase {
             1 => {
+                // Other backends must never steal, interrupt, or end an active second-view stroke.
+                if self.is_any_stroke_active()
+                    && self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW
+                {
+                    return false;
+                }
                 // Native 120-240 Hz stylus navigation for configured Space/Chord/Barrel Pan/Rotate/ZoomDrag
                 if is_stylus {
                     if let Some(gesture) = effective_action.to_nav_gesture() {
@@ -5374,6 +5458,7 @@ impl EngineThreadState {
                     if self.active_stroke_backend == 1
                         || self.active_stroke_backend == 2
                         || self.active_stroke_backend == 4
+                        || self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW
                         || timestamp_ms - self.last_tablet_sample_ms < 25.0
                     {
                         continue;
@@ -5423,6 +5508,9 @@ impl EngineThreadState {
                 } => {
                     if timestamp_ms > self.newest_input_timestamp_ms {
                         self.newest_input_timestamp_ms = timestamp_ms;
+                    }
+                    if self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW {
+                        continue;
                     }
                     if self.is_any_stroke_active() {
                         self.commit_or_defer_active_stroke(timestamp_ms);
@@ -5494,7 +5582,9 @@ impl EngineThreadState {
                         self.newest_input_timestamp_ms = timestamp_ms;
                     }
                     // Commit any active stroke cleanly before camera zoom/scroll moves the canvas.
-                    if self.is_any_stroke_active() {
+                    if self.is_any_stroke_active()
+                        && self.active_stroke_backend != INPUT_BACKEND_SECOND_VIEW
+                    {
                         self.commit_or_defer_active_stroke(timestamp_ms);
                         if self.inside_acquired_frame {
                             self.stashed_nav_events.push_front(evt);
@@ -5540,6 +5630,7 @@ impl EngineThreadState {
                     if self.active_stroke_backend == 1
                         || self.active_stroke_backend == 2
                         || self.active_stroke_backend == 4
+                        || self.active_stroke_backend == INPUT_BACKEND_SECOND_VIEW
                     {
                         continue;
                     }
@@ -6369,9 +6460,11 @@ fn drawing_of_another_track(timeline: Option<&serde_json::Value>, layer_id: &str
     let Some(timeline) = timeline else { return false };
     let Some(tracks) = timeline["tracks"].as_array() else { return false };
     let active = active_track(timeline);
-    let holds = |cels: &serde_json::Value| cels.as_object().is_some_and(|c| c.values().any(|id| id == layer_id));
-    (active != "main" && holds(&timeline["cels"]))
-        || tracks.iter().any(|track| track["id"] != active && holds(&track["cels"]))
+    let holds = |track: &serde_json::Value| {
+        track["cels"].as_object().is_some_and(|c| c.values().any(|id| id == layer_id))
+            || track["unassignedCels"].as_array().is_some_and(|ids| ids.iter().any(|id| id == layer_id))
+    };
+    (active != "main" && holds(timeline)) || tracks.iter().any(|track| track["id"] != active && holds(track))
 }
 
 #[cfg(test)]

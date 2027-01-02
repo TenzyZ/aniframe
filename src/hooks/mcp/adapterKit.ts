@@ -1,8 +1,9 @@
 /**
  * The editor access that `createMcpEditorAdapter` and the feature adapters build on.
  */
-import type { MutableRefObject } from 'react';
+import type { MutableRefObject, RefObject } from 'react';
 import type { AnimationTimeline, CanvasSelection, LayerItem, TransformSession } from '../../types/editor';
+import { isFolderLikeLayer } from '../../types/editor';
 import type { ResizeCanvasOptions } from '../../types/settings';
 import {
   nativeDeselect,
@@ -16,9 +17,15 @@ import {
   type NativeDocumentMetaSnapshot,
 } from '../../utils/nativeEngineBridge';
 import { useDocumentStore } from '../../stores';
-import type { McpCanvasOptions, McpCelResult, McpRegion } from '../../services/mcp/mcpToolKit';
+import {
+  AGENT_NO_REFERENCE_LAYER_ERROR,
+  type McpCanvasOptions,
+  type McpCelResult,
+  type McpRegion,
+} from '../../services/mcp/mcpToolKit';
 import { hiddenCels } from '../../services/mcp/celTargeting';
 import type { AnimationCelInsertMode } from '../../utils/animationEngine';
+import type { CanvasNavigationHandle } from '../useCanvasNavigation';
 
 export interface CelActionResult {
   layerId: string;
@@ -53,8 +60,8 @@ export interface McpEditorBridgeProps {
     silent?: boolean,
     trackId?: string
   ) => CelActionResult | undefined | void;
-  /** Removes the cel at a frame with its layer; undefined when there is no timeline. */
-  removeAnimationCel: (frame: number, trackId?: string) => Promise<void> | undefined;
+  /** Removes or unassigns the cel at a frame; undefined when there is no timeline. */
+  removeAnimationCel: (frame: number, trackId?: string, keepDrawing?: boolean) => Promise<void> | undefined;
   handleUpdateAnimationTimeline: (timeline: AnimationTimeline | null, historyLabel?: string) => Promise<void>;
   /** Moves the undo history to a position and applies the result to the editor. */
   jumpToHistoryIndex: (index: number, guard?: { docId: string; entryId: string; index: number }) => Promise<void>;
@@ -67,6 +74,9 @@ export interface McpEditorBridgeProps {
     file: File,
     options: { sourcePath: string; docId: string; isStarred?: boolean; fileSizeHint?: number; rethrowOnError: boolean }
   ) => Promise<void>;
+  /** The canvas view, which `view_set` and "Follow agent" move. */
+  navigation?: CanvasNavigationHandle;
+  viewportRef?: RefObject<HTMLDivElement | null>;
 }
 
 export interface AdapterKit {
@@ -209,18 +219,42 @@ export function createAdapterKit(propsRef: MutableRefObject<McpEditorBridgeProps
         case 'polygon':
           selected = await nativeSelectLasso({ docId, points: region.points });
           break;
-        case 'magic_wand':
-          selected = await nativeSelectMagicWand({
-            docId,
-            layerId,
-            hiddenCelIds: hiddenCels(currentTimeline(), layerId),
-            x: region.x,
-            y: region.y,
-            tolerance: region.tolerance,
-            contiguous: region.contiguous,
-            referMode: region.allLayers ? 'all' : 'active',
-          });
+        case 'magic_wand': {
+          if (region.boundaryLayerId) {
+            const boundary = layerById(region.boundaryLayerId);
+            if (!boundary) {
+              throw new Error(
+                `Boundary layer "${region.boundaryLayerId}" does not exist. Call canvas_state for current IDs. Nothing was changed.`
+              );
+            }
+            if (boundary.type !== 'raster' && boundary.type !== 'vector' && !isFolderLikeLayer(boundary)) {
+              throw new Error(
+                `"${boundary.name}" is not a raster, vector or folder layer, so it cannot be used as edges. Nothing was changed.`
+              );
+            }
+          }
+          try {
+            selected = await nativeSelectMagicWand({
+              docId,
+              layerId,
+              hiddenCelIds: hiddenCels(currentTimeline(), layerId),
+              x: region.x,
+              y: region.y,
+              tolerance: region.tolerance,
+              contiguous: region.contiguous,
+              closeGap: region.closeGap ?? 0,
+              boundaryLayerId: region.boundaryLayerId ?? null,
+              referMode: region.reference ? 'reference' : region.allLayers ? 'all' : 'active',
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('No Reference layer is visible')) {
+              throw new Error(AGENT_NO_REFERENCE_LAYER_ERROR);
+            }
+            throw err;
+          }
           break;
+        }
         case 'layer_pixels':
           selected = await nativeSelectLayerAlpha({ docId, layerId });
           break;

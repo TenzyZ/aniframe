@@ -127,7 +127,19 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
 
   const draftPathD = useMemo(() => {
     if (!selection?.isDraftPreview) return '';
-    const { type, bounds, polygon } = selection;
+    const { type, draftShape, bounds, polygon, draftHoverPoint } = selection;
+    if (draftShape === 'ellipse') return '';
+    if (draftShape === 'polyline' && polygon && polygon.length >= 1) {
+      const pts = draftHoverPoint ? [...polygon, draftHoverPoint] : polygon;
+      if (pts.length < 2) return '';
+      return (
+        `M ${pts[0].x} ${pts[0].y} ` +
+        pts
+          .slice(1)
+          .map((p) => `L ${p.x} ${p.y}`)
+          .join(' ')
+      );
+    }
     if (type === 'rect' && bounds) {
       return `M ${bounds.x} ${bounds.y} H ${bounds.x + bounds.width} V ${bounds.y + bounds.height} H ${bounds.x} Z`;
     }
@@ -144,35 +156,93 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
     return '';
   }, [selection]);
 
+  const draftEllipse = useMemo(() => {
+    if (!selection?.isDraftPreview || selection.draftShape !== 'ellipse' || !selection.bounds) {
+      return null;
+    }
+    const { x, y, width, height } = selection.bounds;
+    if (width <= 0 || height <= 0) return null;
+    return {
+      cx: x + width * 0.5,
+      cy: y + height * 0.5,
+      rx: width * 0.5,
+      ry: height * 0.5,
+    };
+  }, [selection]);
+
   if (!selection || !selection.bounds) return null;
+
+  const polylineVertices =
+    selection.isDraftPreview && selection.draftShape === 'polyline' && selection.polygon
+      ? selection.polygon
+      : null;
 
   return (
     <>
       {/* Live lightweight drag rubber-band only before commit (committed ants render on DX12 GPU) */}
-      {draftPathD && (
+      {(draftPathD || draftEllipse || (polylineVertices && polylineVertices.length > 0)) && (
         <svg
           className="absolute inset-0 pointer-events-none z-24 overflow-visible"
           width={dimensions.width}
           height={dimensions.height}
           viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
         >
-          <path
-            d={draftPathD}
-            stroke="#000000"
-            strokeWidth={2.5 * invZoom}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            fill="none"
-          />
-          <path
-            d={draftPathD}
-            stroke="#ffffff"
-            strokeWidth={1.25 * invZoom}
-            strokeDasharray={`${4 * invZoom} ${4 * invZoom}`}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            fill="none"
-          />
+          {draftEllipse && (
+            <>
+              <ellipse
+                cx={draftEllipse.cx}
+                cy={draftEllipse.cy}
+                rx={draftEllipse.rx}
+                ry={draftEllipse.ry}
+                stroke="#000000"
+                strokeWidth={2.5 * invZoom}
+                fill="none"
+              />
+              <ellipse
+                cx={draftEllipse.cx}
+                cy={draftEllipse.cy}
+                rx={draftEllipse.rx}
+                ry={draftEllipse.ry}
+                stroke="#ffffff"
+                strokeWidth={1.25 * invZoom}
+                strokeDasharray={`${4 * invZoom} ${4 * invZoom}`}
+                fill="none"
+              />
+            </>
+          )}
+          {draftPathD && (
+            <>
+              <path
+                d={draftPathD}
+                stroke="#000000"
+                strokeWidth={2.5 * invZoom}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                fill="none"
+              />
+              <path
+                d={draftPathD}
+                stroke="#ffffff"
+                strokeWidth={1.25 * invZoom}
+                strokeDasharray={`${4 * invZoom} ${4 * invZoom}`}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                fill="none"
+              />
+            </>
+          )}
+          {polylineVertices &&
+            polylineVertices.map((pt, idx) => (
+              <circle
+                key={idx}
+                cx={pt.x}
+                cy={pt.y}
+                r={(idx === 0 ? 4 : 3) * invZoom}
+                fill={idx === 0 ? '#ffffff' : '#000000'}
+                stroke={idx === 0 ? '#000000' : '#ffffff'}
+                strokeWidth={1.25 * invZoom}
+              />
+            ))}
         </svg>
       )}
 

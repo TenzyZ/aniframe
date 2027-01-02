@@ -31,8 +31,8 @@ export interface SegmentedControlProps<T extends string> {
 }
 
 const OPTION_SIZE_CLASSES = {
-  xs: 'h-[18px] px-1.5 text-[9.5px] gap-0.5',
-  sm: 'min-h-[calc(var(--ui-control-height)-4px)] px-2 py-0.5 text-[10px] gap-1',
+  xs: 'h-6 px-1.5 text-[10px] gap-0.5',
+  sm: 'min-h-[calc(var(--ui-control-height)-4px)] px-2 py-0.5 text-[11px] gap-1',
   md: 'h-6 px-2.5 text-[11px] gap-1.5',
 } as const;
 
@@ -124,7 +124,7 @@ function SegmentedControlInner<T extends string>({
               fullWidth || wrap ? 'flex-1' : ''
             } ${
               wrap ? 'min-w-[54px]' : 'min-w-0'
-            } flex items-center justify-center rounded-ui-xs border font-medium transition-colors truncate focus:outline-none focus-visible:border-ui-focus ${
+            } flex items-center justify-center rounded-ui-xs border font-medium transition-colors truncate focus-visible:border-ui-focus ${
               OPTION_SIZE_CLASSES[size]
             } ${
               isOptDisabled

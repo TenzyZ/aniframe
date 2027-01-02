@@ -13,6 +13,10 @@ import { useCanvasPointerHandlers } from './canvasArea/useCanvasPointerHandlers'
 import { CanvasArtboardOverlays } from './canvasArea/CanvasArtboardOverlays';
 import { AgentCursorOverlay } from './canvasArea/AgentCursorOverlay';
 import { ReferenceOverlay } from './canvasArea/ReferenceOverlay';
+import { CompareOverlay } from './canvasArea/CompareOverlay';
+import { LightTableOverlay } from './canvasArea/LightTableOverlay';
+import { GapOverlay } from './canvasArea/GapOverlay';
+import { MotionPlanOverlay } from './canvasArea/MotionPlanOverlay';
 import { CanvasViewportHud } from './canvasArea/CanvasViewportHud';
 import { NativeEngineRecoveryBanner } from './canvasArea/NativeEngineRecoveryBanner';
 import { GpuCrashFallbackNotice } from './canvasArea/GpuCrashFallbackNotice';
@@ -390,6 +394,42 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       />
 
       <ReferenceOverlay
+        canvasProps={props}
+        livePan={livePan}
+        liveZoom={liveZoom}
+        liveRotation={liveRotation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+      />
+
+      <CompareOverlay
+        canvasProps={props}
+        livePan={livePan}
+        liveZoom={liveZoom}
+        liveRotation={liveRotation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+      />
+
+      <LightTableOverlay
+        canvasProps={props}
+        livePan={livePan}
+        liveZoom={liveZoom}
+        liveRotation={liveRotation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+      />
+
+      <MotionPlanOverlay
+        canvasProps={props}
+        livePan={livePan}
+        liveZoom={liveZoom}
+        liveRotation={liveRotation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+      />
+
+      <GapOverlay
         canvasProps={props}
         livePan={livePan}
         liveZoom={liveZoom}

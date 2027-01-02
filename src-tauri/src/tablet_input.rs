@@ -73,6 +73,102 @@ pub struct WebviewTouchSample {
     pub alt_key: bool,
 }
 
+/// Document-space drawing sample forwarded from Second View into the native engine SPSC ring
+/// with `backend = ink_engine::INPUT_BACKEND_SECOND_VIEW` (`5`).
+/// `doc_x`/`doc_y` carry document pixel coordinates and `tilt_x`/`tilt_y`/`twist` are already
+/// transformed into document space.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebviewViewSample {
+    pub doc_x: f32,
+    pub doc_y: f32,
+    pub pressure: f32,
+    #[serde(default)]
+    pub tilt_x: f32,
+    #[serde(default)]
+    pub tilt_y: f32,
+    #[serde(default)]
+    pub twist: f32,
+    pub timestamp_ms: f64,
+    pub phase: u8, // 1=down, 2=move, 3=up, 4=leave/cancel
+    #[serde(default)]
+    pub is_eraser: bool,
+    #[serde(default)]
+    pub ctrl_key: bool,
+    #[serde(default)]
+    pub shift_key: bool,
+    #[serde(default)]
+    pub alt_key: bool,
+}
+
+const MAX_VIEW_DOC_COORD: f32 = 100_000.0;
+
+/// Validates finite values and legal ranges on every numeric field of a `WebviewViewSample`
+/// before converting it to a `NativeInputSample` tagged with `INPUT_BACKEND_SECOND_VIEW`.
+pub fn sanitize_view_sample(
+    s: &WebviewViewSample,
+    timestamp_ms: f64,
+    mod_bits: u16,
+) -> Option<ink_engine::NativeInputSample> {
+    if !(1..=4).contains(&s.phase) {
+        return None;
+    }
+    if !s.doc_x.is_finite()
+        || !s.doc_y.is_finite()
+        || s.doc_x.abs() > MAX_VIEW_DOC_COORD
+        || s.doc_y.abs() > MAX_VIEW_DOC_COORD
+    {
+        return None;
+    }
+    if !s.pressure.is_finite() || !(0.0..=1.0).contains(&s.pressure) {
+        return None;
+    }
+    if !s.tilt_x.is_finite() || !(-90.0..=90.0).contains(&s.tilt_x) {
+        return None;
+    }
+    if !s.tilt_y.is_finite() || !(-90.0..=90.0).contains(&s.tilt_y) {
+        return None;
+    }
+    if !s.twist.is_finite() || !(0.0..=360.0).contains(&s.twist) {
+        return None;
+    }
+    if !s.timestamp_ms.is_finite() || s.timestamp_ms < 0.0 {
+        return None;
+    }
+    if !timestamp_ms.is_finite() || timestamp_ms < 0.0 {
+        return None;
+    }
+
+    let pressure = if s.phase == 1 || s.phase == 2 {
+        s.pressure.clamp(0.006, 1.0)
+    } else {
+        0.0
+    };
+    let mut buttons = decode_webview_pen_buttons(s.phase, s.is_eraser) | (mod_bits & 0x0B00);
+    if s.shift_key {
+        buttons |= 0x0100;
+    }
+    if s.alt_key {
+        buttons |= 0x0200;
+    }
+    if s.ctrl_key {
+        buttons |= 0x0800;
+    }
+
+    Some(ink_engine::NativeInputSample {
+        phys_x: s.doc_x,
+        phys_y: s.doc_y,
+        pressure,
+        tilt_x: s.tilt_x,
+        tilt_y: s.tilt_y,
+        twist: s.twist.rem_euclid(360.0),
+        timestamp_ms,
+        buttons,
+        phase: s.phase,
+        backend: ink_engine::INPUT_BACKEND_SECOND_VIEW,
+    })
+}
+
 /// Normalizes W3C PointerEvent touch pressure for native GPU finger strokes.
 /// Standard non-pressure touchscreens report `0.0` or constant `0.5` while touching; map those
 /// to `1.0` (matching mouse strokes) while preserving genuine variable force-touch pressure.
@@ -2440,6 +2536,11 @@ mod win_impl {
         touch_last_ts_ms: f64,
         touch_last_dom_ts_ms: f64,
         touch_last_contact_phys: Option<(f32, f32)>,
+        view_stroke_owned: bool,
+        view_cadence: PacketCadenceEstimator,
+        view_last_ts_ms: f64,
+        view_last_dom_ts_ms: f64,
+        view_last_contact_doc: Option<(f32, f32)>,
     }
 
     static WININK_ENGINE_SHARED: LazyLock<parking_lot::Mutex<WinInkEngineShared>> =
@@ -2462,6 +2563,11 @@ mod win_impl {
                 touch_last_ts_ms: 0.0,
                 touch_last_dom_ts_ms: 0.0,
                 touch_last_contact_phys: None,
+                view_stroke_owned: false,
+                view_cadence: PacketCadenceEstimator::default(),
+                view_last_ts_ms: 0.0,
+                view_last_dom_ts_ms: 0.0,
+                view_last_contact_doc: None,
             })
         });
 
@@ -2514,6 +2620,11 @@ mod win_impl {
             ink_eng.touch_last_ts_ms = 0.0;
             ink_eng.touch_last_dom_ts_ms = 0.0;
             ink_eng.touch_last_contact_phys = None;
+            ink_eng.view_stroke_owned = false;
+            ink_eng.view_cadence.reset();
+            ink_eng.view_last_ts_ms = 0.0;
+            ink_eng.view_last_dom_ts_ms = 0.0;
+            ink_eng.view_last_contact_doc = None;
             LAST_WEBVIEW_CONTACT_MS_BITS.store(0, Ordering::Relaxed);
             sync_stylus_contact_locked(&ink_eng);
         }
@@ -2549,6 +2660,11 @@ mod win_impl {
             ink_eng.touch_last_ts_ms = 0.0;
             ink_eng.touch_last_dom_ts_ms = 0.0;
             ink_eng.touch_last_contact_phys = None;
+            ink_eng.view_stroke_owned = false;
+            ink_eng.view_cadence.reset();
+            ink_eng.view_last_ts_ms = 0.0;
+            ink_eng.view_last_dom_ts_ms = 0.0;
+            ink_eng.view_last_contact_doc = None;
             LAST_WEBVIEW_CONTACT_MS_BITS.store(0, Ordering::Relaxed);
             sync_stylus_contact_locked(&ink_eng);
         }
@@ -2925,6 +3041,110 @@ mod win_impl {
         true
     }
 
+    /// Forwards document-space Second View drawing samples into the same SPSC ring as
+    /// `push_webview_pen_samples` with `backend = INPUT_BACKEND_SECOND_VIEW` and identical
+    /// monotonic timestamp cleaning.
+    /// An empty slice acts as an availability probe (`true` iff the native ring is attached).
+    pub fn push_webview_view_samples(samples: &[WebviewViewSample]) -> bool {
+        if !ENGINE_ATTACHED.load(Ordering::Acquire) {
+            return false;
+        }
+        let now_ms = qpc_now_ms();
+        let mod_bits = unsafe { query_modifier_bits() };
+
+        let mut eng_guard = WININK_ENGINE_SHARED.lock();
+        let eng = &mut *eng_guard;
+        if eng.tx.is_none() {
+            return false;
+        }
+        if samples.is_empty() {
+            return true;
+        }
+
+        // Keep only finite, in-range samples so corrupt inputs cannot poison cadence estimation.
+        let valid: Vec<&WebviewViewSample> = samples
+            .iter()
+            .filter(|s| sanitize_view_sample(s, now_ms, mod_bits).is_some())
+            .collect();
+        if valid.is_empty() {
+            return true;
+        }
+
+        let dom_ts: Vec<f64> = valid.iter().map(|s| s.timestamp_ms).collect();
+        let last_qpc = eng.view_last_ts_ms;
+        let last_dom = eng.view_last_dom_ts_ms;
+        let timestamps = assign_webview_burst_timestamps(
+            &dom_ts,
+            now_ms,
+            last_qpc,
+            last_dom,
+            &mut eng.view_cadence,
+        );
+        if let Some(&final_ts) = timestamps.last() {
+            eng.view_last_ts_ms = final_ts;
+        }
+        if let Some(&last_valid_dom) = dom_ts.last() {
+            eng.view_last_dom_ts_ms = last_valid_dom;
+        }
+
+        let mut batch = Vec::with_capacity(valid.len());
+        for (idx, s) in valid.iter().enumerate() {
+            let Some(mut ns) = sanitize_view_sample(s, timestamps[idx], mod_bits) else {
+                continue;
+            };
+            match ns.phase {
+                1 => {
+                    let allowed = eng
+                        .hit_test
+                        .as_ref()
+                        .is_some_and(|ht| ht.try_should_capture_view_stroke());
+                    if allowed {
+                        eng.view_stroke_owned = true;
+                        eng.view_last_contact_doc = Some((ns.phys_x, ns.phys_y));
+                        batch.push(ns);
+                    } else {
+                        eng.view_stroke_owned = false;
+                        eng.view_last_contact_doc = None;
+                    }
+                }
+                2 => {
+                    if eng.view_stroke_owned {
+                        eng.view_last_contact_doc = Some((ns.phys_x, ns.phys_y));
+                        batch.push(ns);
+                    }
+                }
+                3 => {
+                    let was_owned = eng.view_stroke_owned;
+                    eng.view_stroke_owned = false;
+                    let anchor = eng.view_last_contact_doc.take();
+                    if was_owned {
+                        if let Some((ax, ay)) = anchor {
+                            ns.phys_x = ax;
+                            ns.phys_y = ay;
+                        }
+                        batch.push(ns);
+                    }
+                }
+                4 => {
+                    let was_owned = eng.view_stroke_owned;
+                    eng.view_stroke_owned = false;
+                    eng.view_last_contact_doc = None;
+                    if was_owned {
+                        batch.push(ns);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !batch.is_empty() {
+            if let Some(tx) = eng.tx.as_mut() {
+                tx.push_batch(&batch);
+            }
+        }
+        true
+    }
+
     #[inline]
     pub fn last_stylus_activity_ms() -> f64 {
         let bits = LAST_STYLUS_ACTIVITY_MS_BITS.load(Ordering::Relaxed);
@@ -3054,6 +3274,24 @@ mod win_impl {
                 LAST_WIN32_INK_PACKET_MS_BITS.store(0, Ordering::Relaxed);
                 LAST_WEBVIEW_CONTACT_MS_BITS.store(0, Ordering::Relaxed);
                 WEBVIEW_STROKE_ACTIVE_ATOMIC.store(false, Ordering::Release);
+            }
+            if eng.view_stroke_owned {
+                let anchor = eng.view_last_contact_doc.take().unwrap_or((0.0, 0.0));
+                if let Some(tx) = eng.tx.as_mut() {
+                    tx.push(ink_engine::NativeInputSample {
+                        phys_x: anchor.0,
+                        phys_y: anchor.1,
+                        pressure: 0.0,
+                        tilt_x: 0.0,
+                        tilt_y: 0.0,
+                        twist: 0.0,
+                        timestamp_ms: now_ms,
+                        buttons: 0,
+                        phase: 4,
+                        backend: ink_engine::INPUT_BACKEND_SECOND_VIEW,
+                    });
+                }
+                eng.view_stroke_owned = false;
             }
         }
         if let Ok(mut dedup) = INK_DEDUP.try_lock() {
@@ -6531,6 +6769,10 @@ mod linux_impl {
         }
         true
     }
+
+    pub fn push_webview_view_samples(_samples: &[WebviewViewSample]) -> bool {
+        false
+    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
@@ -6563,6 +6805,10 @@ mod fallback_impl {
     }
 
     pub fn push_webview_touch_samples(_samples: &[WebviewTouchSample]) -> bool {
+        false
+    }
+
+    pub fn push_webview_view_samples(_samples: &[WebviewViewSample]) -> bool {
         false
     }
 }
@@ -6637,6 +6883,21 @@ pub fn push_webview_touch_samples(samples: &[WebviewTouchSample]) -> bool {
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         fallback_impl::push_webview_touch_samples(samples)
+    }
+}
+
+pub fn push_webview_view_samples(samples: &[WebviewViewSample]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::push_webview_view_samples(samples)
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        linux_impl::push_webview_view_samples(samples)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        fallback_impl::push_webview_view_samples(samples)
     }
 }
 
@@ -8169,5 +8430,44 @@ mod tests {
         assert!(sample.shift_key);
         assert!(!sample.ctrl_key);
         assert!(!sample.alt_key);
+    }
+
+    #[test]
+    fn test_sanitize_view_sample_validates_finite_and_ranges() {
+        let base = WebviewViewSample {
+            doc_x: 320.5,
+            doc_y: 180.25,
+            pressure: 0.75,
+            tilt_x: 15.0,
+            tilt_y: -25.0,
+            twist: 90.0,
+            timestamp_ms: 1234.5,
+            phase: 1,
+            is_eraser: true,
+            ctrl_key: false,
+            shift_key: true,
+            alt_key: false,
+        };
+        let ok = sanitize_view_sample(&base, 5000.0, 0).expect("valid view sample");
+        assert_eq!(ok.backend, ink_engine::INPUT_BACKEND_SECOND_VIEW);
+        assert!((ok.phys_x - 320.5).abs() < 1e-4);
+        assert!((ok.phys_y - 180.25).abs() < 1e-4);
+        assert!((ok.pressure - 0.75).abs() < 1e-4);
+        assert_eq!(ok.buttons & 8, 8, "eraser bit must be set");
+        assert_eq!(ok.buttons & 0x0100, 0x0100, "shift modifier bit must be set");
+
+        // Non-finite or out-of-range fields must be rejected
+        assert!(sanitize_view_sample(&WebviewViewSample { doc_x: f32::NAN, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { doc_y: f32::INFINITY, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { doc_x: 200_000.0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { pressure: -0.1, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { pressure: 1.5, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { tilt_x: 95.0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { tilt_y: -91.0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { twist: 361.0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { timestamp_ms: -1.0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { phase: 0, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&WebviewViewSample { phase: 5, ..base }, 5000.0, 0).is_none());
+        assert!(sanitize_view_sample(&base, f64::NAN, 0).is_none());
     }
 }

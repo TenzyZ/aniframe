@@ -30,7 +30,7 @@ describe('layer effect tools', () => {
     expect(await e.error('layer_style', { layerId: 'folder', outline: {} })).toMatch(/pixels/);
   });
 
-  it('refuses locked, hidden and Background layers', async () => {
+  it('refuses locked and Background layers, and refuses hidden layers only on pixel tools', async () => {
     const e = editor(layers());
     for (const [name, args] of [
       ['layer_style', { outline: {} }],
@@ -40,10 +40,54 @@ describe('layer effect tools', () => {
       ['layer_rasterize', {}],
     ] as const) {
       expect(await e.error(name, { layerId: 'locked', ...args }), name).toMatch(/locked/);
-      expect(await e.error(name, { layerId: 'hidden', ...args }), name).toMatch(/hidden/);
       expect(await e.error(name, { layerId: 'layer-bg', ...args }), name).toMatch(/Background/);
     }
+    for (const [name, args] of [
+      ['layer_mask', { action: 'add' }],
+      ['layer_rasterize', {}],
+    ] as const) {
+      expect(await e.error(name, { layerId: 'hidden', ...args }), name).toMatch(/hidden/);
+    }
     expect(e.effects.patchLayer).not.toHaveBeenCalled();
+  });
+
+  it('allows property-only effect tools on hidden layers and reports hidden in the picture', async () => {
+    const hidden = layer('hidden', { name: 'Rough', visible: false });
+    const e = editor([hidden]);
+    const blank = { width: 16, height: 16, rgba: new Uint8Array(16 * 16 * 4) };
+    (e.adapter as unknown as { renderPreview: () => Promise<typeof blank> }).renderPreview = async () => blank;
+
+    const tinted = await e.call('layer_color', { layerId: 'hidden', color: '#3366ff' });
+    expect(tinted.isError).toBeFalsy();
+    expect(e.effects.patchLayer).toHaveBeenLastCalledWith(
+      'doc-1',
+      'hidden',
+      { layerColorEnabled: true, layerColor: '#3366FF', layerSubColor: '#FFFFFF' },
+      'Color'
+    );
+    const combinedText = tinted.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+    expect(combinedText).toMatch(/hidden/i);
+
+    const styled = await e.call('layer_style', { layerId: 'hidden', outline: { size: 3 } });
+    expect(styled.isError).toBeFalsy();
+
+    const toned = await e.call('layer_tone', { layerId: 'hidden', linesPerInch: 45 });
+    expect(toned.isError).toBeFalsy();
+  });
+
+  it('layer_mask add accepts fromLayerId including on a folder', async () => {
+    const e = editor([
+      layer('folder', { type: 'folder' }),
+      layer('base'),
+      layer('masked', { hasMask: true }),
+    ]);
+    const region = { shape: 'rectangle', x: 0, y: 0, width: 10, height: 10 };
+    const added = await e.call('layer_mask', { layerId: 'folder', action: 'add', fromLayerId: 'base' });
+    expect(added.isError).toBeFalsy();
+    expect(e.effects.addMask).toHaveBeenCalledWith('doc-1', 'folder', null, 'base');
+    expect(await e.error('layer_mask', { layerId: 'folder', action: 'add', fromLayerId: 'base', region })).toMatch(/not both/i);
+    expect(await e.error('layer_mask', { layerId: 'masked', action: 'remove', fromLayerId: 'base' })).toMatch(/only applies to add/i);
+    expect(await e.error('layer_mask', { layerId: 'base', action: 'add', fromLayerId: 'folder' })).toMatch(/pixels/i);
   });
 
   it('layer_mask adds, paints, toggles and removes, only where that makes sense', async () => {
@@ -108,6 +152,54 @@ describe('layer effect tools', () => {
     expect(await e.error('adjustment_layer', { layerId: 'levels', inBlack: 250 })).toMatch(/inBlack below/);
     expect(await e.error('adjustment_layer', { layerId: 'levels', name: 'x' })).toMatch(/new layer/);
     expect(await e.error('adjustment_layer', { type: 'curves', curves: { r: [[0, 1], [0, 9]] } })).toMatch(/same input/);
+  });
+
+  it('adjustment_layer supports brightness_contrast, hue_saturation, posterize, invert and threshold', async () => {
+    const e = editor([
+      layer('ink'),
+      layer('bc', {
+        type: 'adjustment',
+        visible: false,
+        adjustmentData: { type: 'brightness-contrast', brightness: 10, contrast: 0 },
+      }),
+    ]);
+
+    expect((await e.call('adjustment_layer', { type: 'brightness_contrast', brightness: 20, contrast: -10 })).isError).toBeFalsy();
+    expect(e.effects.addAdjustmentLayer).toHaveBeenLastCalledWith('doc-1', expect.objectContaining({
+      data: { type: 'brightness-contrast', brightness: 20, contrast: -10 },
+    }));
+
+    expect((await e.call('adjustment_layer', { type: 'hue_saturation', hue: -45, saturation: 30, lightness: 5 })).isError).toBeFalsy();
+    expect(e.effects.addAdjustmentLayer).toHaveBeenLastCalledWith('doc-1', expect.objectContaining({
+      data: { type: 'hue-saturation', hue: -45, saturation: 30, lightness: 5 },
+    }));
+
+    expect((await e.call('adjustment_layer', { type: 'posterize', levels: 5 })).isError).toBeFalsy();
+    expect(e.effects.addAdjustmentLayer).toHaveBeenLastCalledWith('doc-1', expect.objectContaining({
+      data: { type: 'posterize', levels: 5 },
+    }));
+
+    expect((await e.call('adjustment_layer', { type: 'invert' })).isError).toBeFalsy();
+    expect(e.effects.addAdjustmentLayer).toHaveBeenLastCalledWith('doc-1', expect.objectContaining({
+      data: { type: 'invert' },
+    }));
+
+    expect((await e.call('adjustment_layer', { type: 'threshold', threshold: 160 })).isError).toBeFalsy();
+    expect(e.effects.addAdjustmentLayer).toHaveBeenLastCalledWith('doc-1', expect.objectContaining({
+      data: { type: 'threshold', threshold: 160 },
+    }));
+
+    // Updating a hidden adjustment layer works too
+    expect((await e.call('adjustment_layer', { layerId: 'bc', contrast: 35 })).isError).toBeFalsy();
+    expect(e.effects.patchLayer).toHaveBeenLastCalledWith(
+      'doc-1',
+      'bc',
+      { adjustmentData: { type: 'brightness-contrast', brightness: 10, contrast: 35 } },
+      'Update Adjustment'
+    );
+
+    expect(await e.error('adjustment_layer', { type: 'invert', brightness: 10 })).toMatch(/does not apply to invert/);
+    expect(await e.error('adjustment_layer', { type: 'posterize', threshold: 100 })).toMatch(/does not apply to posterize/);
   });
 
   it('layer_color tints and changes the expression colour', async () => {

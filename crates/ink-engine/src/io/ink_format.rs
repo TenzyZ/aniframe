@@ -51,22 +51,54 @@ const NEEDS_NEWER_APP: &str = "This project needs Aniframe 0.3 or newer";
 const LONG_TIMELINE: &str = "long-timeline";
 const ANIMATION_TRACKS: &str = "animation-tracks";
 const VECTOR_LAYERS: &str = "vector-layers";
-const KNOWN_REQUIREMENTS: [&str; 3] = [LONG_TIMELINE, ANIMATION_TRACKS, VECTOR_LAYERS];
+const UNASSIGNED_DRAWINGS: &str = "unassigned-drawings";
+const KNOWN_REQUIREMENTS: [&str; 4] = [LONG_TIMELINE, ANIMATION_TRACKS, VECTOR_LAYERS, UNASSIGNED_DRAWINGS];
 const OLD_TIMELINE_FRAMES: u64 = 240;
+
+/// The drawings that belong to an animation but are on no frame of it, on every track.
+pub(crate) fn unassigned_drawings(timeline: &serde_json::Value) -> impl Iterator<Item = &str> {
+    std::iter::once(timeline)
+        .chain(timeline["tracks"].as_array().into_iter().flatten())
+        .flat_map(|track| track["unassignedCels"].as_array().into_iter().flatten())
+        .filter_map(|id| id.as_str())
+}
 
 /// Which drawings of an animation are on screen: the one at the playhead on each visible track.
 /// Without this a preview would stack the drawings of every frame.
 fn shown_drawings(timeline: Option<&serde_json::Value>) -> HashMap<String, bool> {
     let Some(timeline) = timeline else { return HashMap::new() };
-    let frame = timeline["currentFrame"].as_u64().unwrap_or(0).to_string();
+    drawings_shown_at(timeline, &timeline["currentFrame"].as_u64().unwrap_or(0).to_string())
+}
+
+/// The drawings on screen together with `layer_id`: at the playhead, or, for a drawing that is
+/// not shown there, at the first frame that shows it.
+pub(crate) fn drawings_shown_with(
+    timeline: Option<&serde_json::Value>,
+    layer_id: &str,
+) -> HashMap<String, bool> {
+    let shown = shown_drawings(timeline);
+    let (Some(timeline), Some(false)) = (timeline, shown.get(layer_id)) else { return shown };
+    let first = std::iter::once(timeline)
+        .chain(timeline["tracks"].as_array().into_iter().flatten())
+        .flat_map(|track| track["cels"].as_object().into_iter().flatten())
+        .filter(|(_, id)| id.as_str() == Some(layer_id))
+        .filter_map(|(frame, _)| frame.parse::<u64>().ok())
+        .min();
+    first.map_or(shown, |frame| drawings_shown_at(timeline, &frame.to_string()))
+}
+
+fn drawings_shown_at(timeline: &serde_json::Value, frame: &str) -> HashMap<String, bool> {
     let main = (&timeline["cels"], timeline["mainTrackHidden"] == true);
     let extra = timeline["tracks"].as_array().into_iter().flatten().map(|t| (&t["cels"], t["hidden"] == true));
     let mut shown = HashMap::new();
     for (cels, hidden) in std::iter::once(main).chain(extra) {
-        let now = cels[&frame].as_str().filter(|_| !hidden);
+        let now = cels[frame].as_str().filter(|_| !hidden);
         for id in cels.as_object().into_iter().flatten().filter_map(|(_, id)| id.as_str()) {
             *shown.entry(id.to_string()).or_insert(false) |= now == Some(id);
         }
+    }
+    for id in unassigned_drawings(timeline) {
+        shown.entry(id.to_string()).or_insert(false);
     }
     shown
 }
@@ -101,7 +133,14 @@ fn requirements(doc: &Document) -> Vec<String> {
         l.meta.layer_type == LayerType::Vector
             && l.meta.vector_strokes.as_ref().is_some_and(|s| !s.is_empty())
     });
-    [(long, LONG_TIMELINE), (tracks.is_some(), ANIMATION_TRACKS), (vector, VECTOR_LAYERS)]
+    // An older app would show these on every frame, and forget on save that they are on none.
+    let unassigned = timeline.is_some_and(|t| unassigned_drawings(t).next().is_some());
+    [
+        (long, LONG_TIMELINE),
+        (tracks.is_some(), ANIMATION_TRACKS),
+        (vector, VECTOR_LAYERS),
+        (unassigned, UNASSIGNED_DRAWINGS),
+    ]
         .into_iter()
         .filter_map(|(used, name)| used.then(|| name.to_string()))
         .collect()

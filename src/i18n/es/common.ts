@@ -245,6 +245,7 @@ export const ES_COMMON: TranslationDictionary = {
   'theme::Dark': 'Oscuro',
   '3d::Light': 'Luz',
   'fill::Close Gap': 'Cerrar hueco',
+  'fill::Gap': 'Hueco',
   'pressure::Soft': 'Suave',
   'pressure::Hard': 'Duro',
   'pressure::Linear': 'Lineal',

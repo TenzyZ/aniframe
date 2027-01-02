@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { unzlibSync } from 'fflate';
 import type { AnimationTimeline, LayerItem } from '../../../types/editor';
-import { MCP_CATALOG, buildMcpToolDefinitions, validateAgainstSchema, getToolSchema } from '../mcpCatalog';
+import { MCP_CATALOG, MCP_LIMITS, buildMcpToolDefinitions, validateAgainstSchema, getToolSchema } from '../mcpCatalog';
 import {
   computeMcpRevision,
   dispatchMcpTool,
+  toNativeStrokes,
   type McpEditorAdapter,
   type McpEditorSnapshot,
 } from '../mcpDispatcher';
@@ -159,7 +160,7 @@ describe('MCP catalog', () => {
 
   it('stays within what the native server accepts', () => {
     const defs = buildMcpToolDefinitions('link');
-    expect(defs.length).toBeLessThanOrEqual(96);
+    expect(defs.length).toBeLessThanOrEqual(128);
     expect(JSON.stringify(defs).length).toBeLessThan(512 * 1024);
     for (const def of defs) expect(def.description.length).toBeLessThan(8 * 1024);
   });
@@ -261,7 +262,7 @@ describe('dispatchMcpTool', () => {
     const native = vi.mocked(adapter.drawStrokes).mock.calls[0][2];
     expect(steps).toEqual(native.map(s => s.points));
     expect(native[0]).not.toHaveProperty('tool');
-    expect(native[0].opacity).toBeCloseTo(0.52);
+    expect(native[0].opacity).toBeCloseTo(0.8);
     expect(native[1].points[1].pressure).toBeCloseTo(0.85);
     expect(native[2].points[1].pressure).toBe(0.5);
   });
@@ -835,6 +836,8 @@ describe('layer and timeline tools', () => {
     await call(adapter, 'layer_update', { layerId: 'flat', blendMode: 'multiply', clipped: true, alphaLocked: false });
     expect(adapter.updateLayer).toHaveBeenCalledWith('doc-1', 'flat', { blendMode: 'multiply', clipped: true, alphaLocked: false });
     expect((await call(adapter, 'layer_update', { layerId: 'flat', blendMode: 'pass-through' })).isError).toBe(true);
+    await call(adapter, 'layer_update', { layerId: 'flat', isReference: true });
+    expect(adapter.updateLayer).toHaveBeenLastCalledWith('doc-1', 'flat', { isReference: true });
   });
 
   it('does not cut a cel off when shortening the animation', async () => {
@@ -843,15 +846,15 @@ describe('layer and timeline tools', () => {
     expect((await call(adapter, 'timeline_set_length', { frames: 2 })).isError).toBeFalsy();
     expect(vi.mocked(adapter.setTimeline).mock.calls[0][1].totalFrames).toBe(2);
     await call(adapter, 'cel_delete', { frame: 1 });
-    expect(adapter.deleteCel).toHaveBeenCalledWith('doc-1', 0, 'main');
+    expect(adapter.deleteCel).toHaveBeenCalledWith('doc-1', 0, 'main', true);
   });
 
   it('previews another frame or a crop and maps the crop back to the document', async () => {
     const renderPreview = vi.fn(async () => ({ width: 100, height: 50, rgba: new Uint8Array(100 * 50 * 4), frame: 5 }));
     const { adapter } = setup({ renderPreview });
     const crop = { x: 200, y: 100, width: 400, height: 200 };
-    const res = await dispatchMcpTool(ctx, 'canvas_preview', { frame: 5, crop }, adapter);
-    expect(renderPreview).toHaveBeenCalledWith('doc-1', 512, { frame: 5, crop });
+    const res = await dispatchMcpTool(ctx, 'canvas_preview', { frame: 5, crop, maxSize: 100 }, adapter);
+    expect(renderPreview).toHaveBeenCalledWith('doc-1', 100, { frame: 5, crop });
     expect(res.structuredContent).toMatchObject({ scale: 0.25, frame: 5, crop });
     expect(res.content[1]).toMatchObject({ text: expect.stringContaining('add (200, 100)') });
     expect((await dispatchMcpTool(ctx, 'canvas_preview', { frame: 24 }, adapter)).isError).toBe(true);
@@ -880,10 +883,15 @@ describe('canvas_state with more layers than one answer lists', () => {
   });
 
   it('reads the rest from where the first answer stopped', async () => {
-    const [first, rest] = [await state({}), await state({ layersFrom: 300 })];
+    const [first, rest, fullRest] = [
+      await state({}),
+      await state({ layersFrom: 300 }),
+      await state({ layersFrom: 300, detail: 'full' }),
+    ];
     expect(new Set([...ids(first), ...ids(rest)]).size).toBe(layers.length);
     expect(ids(rest)).toHaveLength(103);
-    expect(rest.layersTruncated).toBe(false);
+    expect(rest.layersTruncated).toBeUndefined();
+    expect(fullRest.layersTruncated).toBe(false);
   });
 
   it('keeps the active layer in the first answer, however far its frame is', async () => {
@@ -1293,5 +1301,29 @@ describe('fill_area against vector line art', () => {
     }, adapter);
     expect(res.isError).toBeFalsy();
     expect(adapter.fillArea).toHaveBeenCalledWith('doc-1', expect.objectContaining({ boundaryLayerId: 'lines' }));
+  });
+});
+
+describe('toNativeStrokes point budget', () => {
+  it('sends points unshaped when stroke shaping would push the call over maxPointsTotal', () => {
+    // 4 strokes of 1024 points (4096 total) with interior points clustered in the middle:
+    // shaping would insert 2 taper knots per stroke -> 4104 > 4096.
+    const clustered = (n: number, y: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        x: i === 0 ? 0 : i === n - 1 ? 1000 : 400 + ((i - 1) / (n - 2)) * 200,
+        y,
+      }));
+    const strokes = [0, 1, 2, 3].map((i) => ({ size: 4, points: clustered(1024, i * 10) }));
+    const result = toNativeStrokes(strokes);
+    const totalPoints = result.reduce((sum, s) => sum + s.points.length, 0);
+    expect(totalPoints).toBe(MCP_LIMITS.maxPointsTotal);
+    // Unshaped fallback preserves uniform pressure 1 (no taper added).
+    expect(result[0].points[0].pressure).toBe(1);
+    expect(result[0].points[result[0].points.length - 1].pressure).toBe(1);
+
+    // Well below the budget, shaping still adds the tapered ends.
+    const small = toNativeStrokes([{ size: 4, points: clustered(5, 0) }]);
+    expect(small[0].points.length).toBeGreaterThan(5);
+    expect(small[0].points[0].pressure).toBeLessThan(1);
   });
 });

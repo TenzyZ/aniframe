@@ -156,7 +156,7 @@ describe('updaterService & useUpdaterStore', () => {
     expect(useUpdaterStore.getState().status).toBe('idle');
 
     await updaterService.openReleasesPage();
-    expect(mockOpenUrl).toHaveBeenCalledWith('https://github.com/TenzyZ/aniframe-app/releases');
+    expect(mockOpenUrl).toHaveBeenCalledWith('https://github.com/TenzyZ/aniframe/releases');
   });
 
   it('silent startup check respects autoCheckUpdates = false', async () => {
@@ -352,7 +352,7 @@ describe('updaterService & useUpdaterStore', () => {
     expect(await updaterService.downloadAndInstallUpdate()).toBe(false);
     expect(update.downloadAndInstall).not.toHaveBeenCalled();
     expect(mockRelaunch).not.toHaveBeenCalled();
-    expect(mockOpenUrl).toHaveBeenCalledWith('https://github.com/TenzyZ/aniframe-app/releases/latest');
+    expect(mockOpenUrl).toHaveBeenCalledWith('https://github.com/TenzyZ/aniframe/releases/latest');
     expect(useUpdaterStore.getState().status).toBe('available');
   });
 

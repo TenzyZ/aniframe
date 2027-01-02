@@ -143,7 +143,7 @@ describe('Semantic OKLCH theme presets & contrast guardrails', () => {
     expect(resolved.tokens['--ui-bg-panel']).toBe('#202020');
     expect(resolved.tokens['--ui-bg-control-hover']).toBe('#2c2c2c');
     expect(resolved.tokens['--ui-text-primary']).toBe('#e5e5e5');
-    expect(resolved.tokens['--ui-text-muted']).toBe('#8a8a8a');
+    expect(resolved.tokens['--ui-text-muted']).toBe('#929292');
     expect(resolved.tokens['--ui-accent']).toBe('#e5e5e5');
     expect(resolved.tokens['--ui-accent-contrast']).toBe('#161616');
   });

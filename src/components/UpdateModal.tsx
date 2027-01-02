@@ -14,11 +14,7 @@ import { isTauriEnvironment } from '../hooks/useMultiplayer';
 import { updaterService } from '../services/updaterService';
 import { useDocumentStore } from '../stores/useDocumentStore';
 import { useUpdaterStore } from '../stores/useUpdaterStore';
-import {
-  hasStructuredChangelogMarkdown,
-  parseChangelogSections,
-} from '../utils/changelog';
-import { ChangelogBox } from './ChangelogBox';
+import { UpdateNotes } from './UpdateNotes';
 import { isImeComposing, useI18n } from '../i18n';
 
 export interface UpdateModalProps {
@@ -236,35 +232,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 )}
               </div>
 
-              {/* Scrollable release notes (structured Markdown or plain-text fallback) */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-ui-primary">{t('Release Notes')}</div>
-                {(() => {
-                  const rawNotes = releaseNotes?.trim() || '';
-                  if (rawNotes && hasStructuredChangelogMarkdown(rawNotes)) {
-                    const sections = parseChangelogSections(rawNotes);
-                    if (sections.length > 0) {
-                      return (
-                        <ChangelogBox
-                          entry={{
-                            version: availableVersion || '',
-                            sections,
-                            rawBody: rawNotes,
-                          }}
-                          maxHeightClass="max-h-48"
-                        />
-                      );
-                    }
-                  }
-                  return (
-                    <div className="bg-ui-header rounded-ui-md p-3 max-h-44 overflow-y-auto border border-ui-subtle select-text">
-                      <pre className="whitespace-pre-wrap break-words font-ui-sans text-[11px] leading-relaxed text-ui-secondary">
-                        {rawNotes || t('Bug fixes and performance improvements.')}
-                      </pre>
-                    </div>
-                  );
-                })()}
-              </div>
+              <UpdateNotes version={availableVersion ?? ''} notes={releaseNotes} />
 
               {/* Download progress bar */}
               {(status === 'downloading' || status === 'ready') && (
@@ -384,7 +352,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium transition-opacity cursor-pointer"
                     >
                       <ArrowDownToLine className="w-3.5 h-3.5" />
-                      <span>{t('Download & Install')}</span>
+                      <span>{t('Download update')}</span>
                     </button>
                   ) : (
                     <button

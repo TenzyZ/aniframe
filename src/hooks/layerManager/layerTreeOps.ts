@@ -355,6 +355,8 @@ export function computeMergeFolderLayers(
   const mergedId =
     customMergedId || `raster-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
+  const isPicture = folder.isPicture || descendantLayers.some((l) => l.isPicture);
+
   const mergedLayer: LayerItem = {
     id: mergedId,
     name: folder.name,
@@ -367,6 +369,7 @@ export function computeMergeFolderLayers(
     parentId: folder.parentId,
     thumbnailUrl: '',
     isReference: folder.isReference,
+    ...(isPicture ? { isPicture: true } : {}),
     expressionColor: folder.expressionColor ?? 'color',
     monoThreshold: folder.monoThreshold ?? 128,
     monoExpressBlack: folder.monoExpressBlack ?? true,

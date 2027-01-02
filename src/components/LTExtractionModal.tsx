@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { X, Loader2, Layers, Eye } from 'lucide-react';
 import { LTConversionSettings } from '../types/editor';
 import { isImeComposing, useI18n } from '../i18n';
+import { useDialogFocus } from './ui/useDialogFocus';
 
 export interface LTPreviewBuffers {
   lineCanvas: HTMLCanvasElement;
@@ -48,8 +49,11 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
   const [isUpdatingPreview, setIsUpdatingPreview] = useState(false);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const buffersRef = useRef<LTPreviewBuffers | null>(null);
   const renderReqIdRef = useRef<number>(0);
+
+  useDialogFocus(isOpen, dialogRef);
 
   useEffect(() => {
     if (isOpen) {
@@ -183,6 +187,11 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="lt-extraction-modal-title"
+      tabIndex={-1}
       data-testid="lt-extraction-modal"
       className="fixed inset-0 z-[70] bg-ui-overlay flex items-center justify-center p-4 select-none"
       onPointerDown={(e) => {
@@ -200,7 +209,10 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
         <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Layers className="w-4 h-4 text-ui-accent shrink-0" />
-            <span className="text-xs font-semibold tracking-wide truncate text-ui-primary">
+            <span
+              id="lt-extraction-modal-title"
+              className="text-xs font-semibold tracking-wide truncate text-ui-primary"
+            >
               {t('Line & Tone Extraction (LT Conversion)')}
             </span>
             <span className="text-[10px] font-ui-mono text-ui-muted hidden sm:inline">
@@ -235,8 +247,9 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                   <button
                     key={mode}
                     type="button"
+                    aria-pressed={previewLayerMode === mode}
                     onClick={() => setPreviewLayerMode(mode)}
-                    className={`px-2 py-0.5 rounded-ui-xs text-[10px] transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-ui-xs text-[11px] transition-colors cursor-pointer ${
                       previewLayerMode === mode
                         ? 'bg-ui-control-active text-ui-primary font-medium'
                         : 'text-ui-muted hover:text-ui-primary'
@@ -250,11 +263,12 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  aria-pressed={previewBgMode === 'checker'}
                   onClick={() =>
                     setPreviewBgMode((prev) => (prev === 'white' ? 'checker' : 'white'))
                   }
                   title={t('Toggle Paper / Transparent Preview Background')}
-                  className="flex items-center gap-1 px-2 py-0.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[10px] text-ui-primary cursor-pointer transition-colors"
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[11px] text-ui-primary cursor-pointer transition-colors"
                 >
                   <Eye className="w-3 h-3 text-ui-accent" />
                   <span>{previewBgMode === 'white' ? t('Paper') : t('Alpha')}</span>

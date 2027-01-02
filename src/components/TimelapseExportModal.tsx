@@ -1227,7 +1227,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                                     {rec.documentName}
                                   </span>
                                   {isCurrent && (
-                                    <span className="px-1 py-0.2 rounded-ui-xs bg-ui-accent text-ui-accent-contrast text-[9px] font-semibold">
+                                    <span className="px-1 py-0.2 rounded-ui-xs bg-ui-accent text-ui-accent-contrast text-[10px] font-semibold">
                                       {t('Active')}
                                     </span>
                                   )}

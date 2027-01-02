@@ -3,10 +3,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createStore } from '../../../stores/createStore';
 import type { LayerItem } from '../../../types/editor';
+import { assignStepCursors } from '../batchTransaction';
 import { computeMcpRevision, type McpEditorAdapter } from '../mcpDispatcher';
 import type { McpCallToolResult, McpRequestEvent } from '../mcpIpc';
 import { McpSessionController, type McpSessionDeps, type McpSessionState } from '../mcpSession';
 import { AgentAccessPanel, linkSetups } from '../../../components/AgentAccessControl';
+import * as liveView from '../liveView';
 
 const TOKEN = 'secret-token-1234567890';
 
@@ -265,7 +267,8 @@ describe('McpSessionController', () => {
     await session.start('doc-1', 'Doc');
     await session.handle(drawEvent());
     expect(onCursor.mock.calls[0][0].steps[0]).toMatchObject([{ x: 1, y: 1 }]);
-    expect(onCursor).toHaveBeenLastCalledWith({ requestId: 'req-1', steps: [] });
+    expect(onCursor.mock.calls[0][0].cursor).toBe(1);
+    expect(onCursor).toHaveBeenLastCalledWith({ requestId: 'req-1', cursor: 1, steps: [] });
     expect(draw.mock.invocationCallOrder[0]).toBeGreaterThan(onCursor.mock.invocationCallOrder[0]);
     expect(JSON.stringify(onCursor.mock.calls)).not.toContain(TOKEN);
     off();
@@ -534,6 +537,122 @@ describe('permanent connection', () => {
     expect((await call('canvas_new', { mode: 'drawing' })).isError).toBe(true);
     expect(create).not.toHaveBeenCalled();
   });
+
+  it('gives calls in flight at once the lowest free cursor 1..4, serializes commits, and cancels only a refused call', async () => {
+    const { deps, emit } = makeDeps();
+    const store = makeStore();
+    const session = new McpSessionController(store, asDeps(deps));
+    const batches: Array<{ requestId: string; cursor: number; steps: unknown[] }> = [];
+    session.subscribeCursor((b) => batches.push(b));
+
+    let inFlightDraws = 0;
+    let maxOverlap = 0;
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+
+    const draw = vi.fn(async (ctx: { requestId: string }) => {
+      inFlightDraws++;
+      maxOverlap = Math.max(maxOverlap, inFlightDraws);
+      order.push(ctx.requestId);
+      if (ctx.requestId === 'r1') await firstGate;
+      inFlightDraws--;
+      if (ctx.requestId === 'r2') throw new Error('refused stroke');
+      return { modified: true };
+    });
+    const adapter = makeAdapter();
+    let hist = 0;
+    adapter.getHistoryKey = async () => `${hist}:e${hist}:${hist + 1}`;
+    adapter.getHistoryPosition = async (_doc: string, entry: string) => Number(entry.slice(1));
+    const baseRev = computeMcpRevision(adapter.getSnapshot()!, '0:e0:1');
+    adapter.drawStrokes = (async (ctx) => {
+      const res = await draw(ctx);
+      hist++;
+      return res;
+    }) as McpEditorAdapter['drawStrokes'];
+    session.setAdapter(adapter);
+    await session.start('doc-1', 'Doc');
+
+    // Emit 4 concurrent calls on the same starting revision while r1 is paused.
+    for (const id of ['r1', 'r2', 'r3', 'r4']) {
+      emit(drawEvent({
+        requestId: id,
+        clientId: 'c1',
+        arguments: { expectedRevision: baseRev, layerId: 'ink', strokes: [{ color: '#000000', size: 3, points: [{ x: 2, y: 2 }] }] },
+      }));
+    }
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+    expect(store.getState().cursorAction).toBe('draw_strokes');
+    releaseFirst();
+    await vi.waitFor(() => expect(deps.respond).toHaveBeenCalledTimes(4));
+
+    expect(maxOverlap).toBe(1);
+    expect(order).toEqual(['r1', 'r2', 'r3', 'r4']);
+    const startCursors = batches.filter((b) => b.steps.length > 0).map((b) => [b.requestId, b.cursor]);
+    expect(startCursors).toEqual([['r1', 1], ['r2', 2], ['r3', 3], ['r4', 4]]);
+    // Only r2 failed -> only cursor 2 receives an empty cancellation batch.
+    const cancels = batches.filter((b) => b.steps.length === 0);
+    expect(cancels).toEqual([{ requestId: 'r2', cursor: 2, steps: [] }]);
+    expect(store.getState().cursorAction).toBeNull();
+  });
+
+  it('emits 4 cursor paths at once for a 4-cursor batch_edit with one undo step and assigns omitted cursors by target layer', async () => {
+    const { deps } = makeDeps();
+    const store = makeStore();
+    const session = new McpSessionController(store, asDeps(deps));
+    const batches: Array<{ requestId: string; cursor: number; steps: unknown[] }> = [];
+    session.subscribeCursor((b) => batches.push(b));
+
+    const layerOf = (id: string) => ({
+      id, name: id, type: 'raster', visible: true, locked: false, opacity: 1, parentId: null, blendMode: 'normal',
+    }) as LayerItem;
+    const layers = [layerOf('l1'), layerOf('l2'), layerOf('l3'), layerOf('l4')];
+    const snapshot = { docId: 'doc-1', name: 'Doc', width: 100, height: 100, colorMode: 'color' as const, layers, activeLayerId: 'l1', timeline: null };
+    const paintTransaction = vi.fn(async (tx: { operations: Array<{ params: { layerId: string } }> }) => ({
+      modified: true,
+      entryId: 'e1',
+      changedLayerIds: [...new Set(tx.operations.map((op) => op.params.layerId))],
+    }));
+    const adapter = {
+      ...makeAdapter(),
+      getSnapshot: () => snapshot,
+      getHistoryKey: async () => '0:e0:1',
+      paintTransaction,
+    } as unknown as McpEditorAdapter;
+    const baseRev = computeMcpRevision(snapshot, '0:e0:1');
+    session.setAdapter(adapter);
+    await session.start('doc-1', 'Doc');
+
+    await session.handle(drawEvent({
+      requestId: 'batch-4',
+      name: 'batch_edit',
+      arguments: {
+        expectedRevision: baseRev,
+        steps: [
+          { tool: 'draw_strokes', cursor: 1, arguments: { layerId: 'l1', strokes: [{ color: '#000000', size: 3, points: [{ x: 1, y: 1 }, { x: 10, y: 1 }] }] } },
+          { tool: 'draw_strokes', cursor: 2, arguments: { layerId: 'l2', strokes: [{ color: '#000000', size: 3, points: [{ x: 1, y: 2 }, { x: 10, y: 2 }] }] } },
+          { tool: 'draw_strokes', cursor: 3, arguments: { layerId: 'l3', strokes: [{ color: '#000000', size: 3, points: [{ x: 1, y: 3 }, { x: 10, y: 3 }] }] } },
+          { tool: 'draw_strokes', cursor: 4, arguments: { layerId: 'l4', strokes: [{ color: '#000000', size: 3, points: [{ x: 1, y: 4 }, { x: 10, y: 4 }] }] } },
+        ],
+      },
+    }));
+
+    expect(paintTransaction).toHaveBeenCalledTimes(1);
+    const txOps = paintTransaction.mock.calls[0][0].operations;
+    expect(txOps.map((op: { params: { layerId: string } }) => op.params.layerId)).toEqual(['l1', 'l2', 'l3', 'l4']);
+    expect(batches.map((b) => b.cursor)).toEqual([1, 2, 3, 4]);
+    expect(batches.every((b) => b.requestId === 'batch-4' && b.steps.length === 1)).toBe(true);
+
+    // Steps without explicit cursor are assigned by target layer in order of appearance, up to 4.
+    expect(assignStepCursors([
+      { tool: 'draw_strokes', arguments: { layerId: 'sky' } },
+      { tool: 'draw_strokes', arguments: { layerId: 'hero' } },
+      { tool: 'draw_strokes', arguments: { layerId: 'sky' } },
+      { tool: 'draw_strokes', arguments: { layerId: 'fx' } },
+      { tool: 'draw_strokes', arguments: { layerId: 'bg' } },
+      { tool: 'draw_strokes', arguments: { layerId: 'extra' } },
+    ])).toEqual([1, 2, 1, 3, 4, 4]);
+  });
 });
 
 describe('AgentAccessPanel', () => {
@@ -591,5 +710,96 @@ describe('AgentAccessPanel', () => {
     expect(html).not.toContain('agent-access-start');
     expect(html).toContain('Allow one new canvas');
     expect(html).toContain('AI provider');
+  });
+});
+
+describe('Follow agent in the session', () => {
+  const memory = new Map<string, string>();
+  beforeEach(() => {
+    memory.clear();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => memory.get(k) ?? null,
+      setItem: (k: string, v: string) => void memory.set(k, v),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function running(draw = vi.fn(async () => ({ modified: true }))) {
+    const { deps } = makeDeps();
+    const session = new McpSessionController(makeStore(), asDeps(deps));
+    session.setAdapter(makeAdapter(draw));
+    await session.start('doc-1', 'Doc');
+    return { session, deps };
+  }
+
+  it('is off until the artist turns it on, and remembers that', async () => {
+    const first = await running();
+    expect(first.session.getState()).toMatchObject({ follow: false, followPaused: false });
+    first.session.setFollow(true);
+    expect(first.session.getState().follow).toBe(true);
+    const next = await running();
+    expect(next.session.getState()).toMatchObject({ follow: true, followPaused: false });
+    next.session.setFollow(false);
+    expect((await running()).session.getState().follow).toBe(false);
+  });
+
+  it('pauses until the artist follows again, flips the switch or starts anew', async () => {
+    const { session } = await running();
+    session.pauseFollow();
+    expect(session.getState().followPaused).toBe(false);
+    session.setFollow(true);
+    session.pauseFollow();
+    expect(session.getState().followPaused).toBe(true);
+    session.resumeFollow();
+    expect(session.getState().followPaused).toBe(false);
+    session.pauseFollow();
+    session.setFollow(false);
+    session.setFollow(true);
+    expect(session.getState().followPaused).toBe(false);
+    session.pauseFollow();
+    await session.stop();
+    session.pauseFollow();
+    await session.start('doc-1', 'Doc');
+    expect(session.getState()).toMatchObject({ follow: true, followPaused: false });
+    expect([...memory.values()]).not.toContain('paused');
+  });
+
+  it('tells when a call starts and ends, and what it changed', async () => {
+    const changed = { x: 1, y: 2, width: 3, height: 4 };
+    const { session } = await running();
+    const events: unknown[] = [];
+    session.subscribeCall((e) => events.push(e));
+    session.subscribeCursor((b) => events.push(b.steps.length ? 'paths' : 'refused'));
+    await session.handle(drawEvent());
+    expect(events).toEqual([
+      { phase: 'start', requestId: 'req-1', docId: 'doc-1' },
+      'paths',
+      expect.objectContaining({ phase: 'end', requestId: 'req-1' }),
+    ]);
+
+    events.length = 0;
+    const meta = vi.spyOn(liveView, 'withLiveView').mockResolvedValueOnce({
+      content: [{ type: 'text', text: 'Filled.' }],
+      structuredContent: { view: { changed } },
+    });
+    await session.handle(drawEvent({ requestId: 'req-2' }));
+    meta.mockRestore();
+    expect(events).toContainEqual({ phase: 'end', requestId: 'req-2', changed });
+  });
+
+  it('keeps the result when a call listener fails, and ends a call that threw', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { session, deps } = await running();
+    const phases: string[] = [];
+    session.subscribeCall(() => {
+      throw new Error('camera broke');
+    });
+    const off = session.subscribeCall((e) => phases.push(e.phase));
+    await session.handle(drawEvent());
+    expect((deps.respond.mock.calls[0][2] as McpCallToolResult).isError).toBeFalsy();
+    expect(phases).toEqual(['start', 'end']);
+    off();
+    await session.handle(drawEvent({ requestId: 'req-2' }));
+    expect(phases).toHaveLength(2);
   });
 });

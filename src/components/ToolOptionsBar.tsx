@@ -38,6 +38,7 @@ import {
   CspBrush,
   CspBrushCombineMode,
   FillMethod,
+  FillSettings,
   GradientBlendMode,
   GradientRepeatMode,
   GradientType,
@@ -106,6 +107,7 @@ const FILL_METHOD_OPTIONS: ReadonlyArray<{ value: FillMethod; label: string }> =
   { value: 'refer-all', label: 'Refer All Layers' },
   { value: 'refer-active', label: 'Active Layer' },
   { value: 'refer-reference', label: 'Reference Layer' },
+  { value: 'refer-selected', label: 'Selected Layers' },
   { value: 'lasso', label: 'Lasso Fill' },
   { value: 'lasso-erase', label: 'Lasso Erase' },
   { value: 'enclose-and-fill', label: 'Enclose & Fill' },
@@ -802,6 +804,24 @@ const FillOptionsSegment: React.FC = React.memo(() => {
         ))}
       </select>
 
+      {isSmart && (
+        <select
+          aria-label={t('Refer Source')}
+          value={fillSettings.smartReferMode ?? 'refer-all'}
+          onChange={(e) =>
+            toolStoreActions.updateFillSettings({
+              smartReferMode: e.target.value as FillSettings['smartReferMode'],
+            })
+          }
+          className={compactSelectClass}
+        >
+          <option value="refer-reference">{t('Reference')}</option>
+          <option value="refer-all">{t('All')}</option>
+          <option value="refer-selected">{t('Selected')}</option>
+          <option value="active">{t('Active')}</option>
+        </select>
+      )}
+
       <BarDivider />
 
       {method === 'paint-unfilled' && (
@@ -854,7 +874,7 @@ const FillOptionsSegment: React.FC = React.memo(() => {
 
           <div className="w-[96px] shrink-0">
             <ScrubSlider
-              label={t('Gap')}
+              label={tc('fill', 'Gap')}
               size="xs"
               min={0}
               max={isSmart ? 40 : 20}
@@ -926,16 +946,72 @@ const SelectionOptionsSegment: React.FC<{
     onExpandSelection,
     onFeatherSelection,
   }) => {
-    const { t } = useI18n();
+    const { t, tc } = useI18n();
     const wandSettings = useToolStore((s) => s.wandSettings);
+    const selectionMarqueeShape = useToolStore((s) => s.selectionMarqueeShape);
+    const selectionLassoMode = useToolStore((s) => s.selectionLassoMode);
     const brushSize = useToolStore((s) => s.brushSettings.size);
 
-    const subTools: ReadonlyArray<{ id: ToolType; label: string }> = [
-      { id: 'select-rect', label: 'Rect' },
-      { id: 'select-lasso', label: 'Lasso' },
-      { id: 'select-wand', label: 'Wand' },
-      { id: 'select-pen', label: 'Pen' },
-      { id: 'select-eraser', label: 'Erase' },
+    const subTools: ReadonlyArray<{
+      key: string;
+      label: string;
+      active: boolean;
+      onSelect: () => void;
+    }> = [
+      {
+        key: 'select-rect',
+        label: 'Rect',
+        active: tool === 'select-rect' && selectionMarqueeShape === 'rect',
+        onSelect: () => {
+          toolStoreActions.setSelectionMarqueeShape('rect');
+          toolStoreActions.selectTool('select-rect');
+        },
+      },
+      {
+        key: 'select-ellipse',
+        label: 'Ellipse',
+        active: tool === 'select-rect' && selectionMarqueeShape === 'ellipse',
+        onSelect: () => {
+          toolStoreActions.setSelectionMarqueeShape('ellipse');
+          toolStoreActions.selectTool('select-rect');
+        },
+      },
+      {
+        key: 'select-lasso',
+        label: 'Lasso',
+        active: tool === 'select-lasso' && selectionLassoMode === 'lasso',
+        onSelect: () => {
+          toolStoreActions.setSelectionLassoMode('lasso');
+          toolStoreActions.selectTool('select-lasso');
+        },
+      },
+      {
+        key: 'select-polyline',
+        label: 'Polyline',
+        active: tool === 'select-lasso' && selectionLassoMode === 'polyline',
+        onSelect: () => {
+          toolStoreActions.setSelectionLassoMode('polyline');
+          toolStoreActions.selectTool('select-lasso');
+        },
+      },
+      {
+        key: 'select-wand',
+        label: 'Wand',
+        active: tool === 'select-wand',
+        onSelect: () => toolStoreActions.selectTool('select-wand'),
+      },
+      {
+        key: 'select-pen',
+        label: 'Pen',
+        active: tool === 'select-pen',
+        onSelect: () => toolStoreActions.selectTool('select-pen'),
+      },
+      {
+        key: 'select-eraser',
+        label: 'Erase',
+        active: tool === 'select-eraser',
+        onSelect: () => toolStoreActions.selectTool('select-eraser'),
+      },
     ];
 
     return (
@@ -944,11 +1020,11 @@ const SelectionOptionsSegment: React.FC<{
         <div className="flex items-center gap-0.5 bg-ui-input border border-ui-subtle rounded-ui-xs p-0.5 shrink-0">
           {subTools.map((st) => (
             <button
-              key={st.id}
+              key={st.key}
               type="button"
-              onClick={() => toolStoreActions.selectTool(st.id)}
+              onClick={st.onSelect}
               className={`h-[18px] px-1.5 rounded-[2px] text-[10px] transition-colors cursor-pointer ${
-                tool === st.id
+                st.active
                   ? 'bg-ui-control-active text-ui-primary font-medium'
                   : 'text-ui-muted hover:text-ui-primary'
               }`}
@@ -966,11 +1042,37 @@ const SelectionOptionsSegment: React.FC<{
                 label={t('Tol')}
                 size="xs"
                 min={0}
-                max={100}
+                max={255}
                 step={1}
                 defaultValue={32}
                 value={wandSettings.tolerance}
                 onChange={(v) => toolStoreActions.updateWandSettings({ tolerance: v })}
+              />
+            </div>
+            <div className="w-[96px] shrink-0">
+              <ScrubSlider
+                label={tc('fill', 'Gap')}
+                size="xs"
+                min={0}
+                max={20}
+                step={1}
+                defaultValue={0}
+                unit="px"
+                value={wandSettings.closeGap ?? 0}
+                onChange={(v) => toolStoreActions.updateWandSettings({ closeGap: v })}
+              />
+            </div>
+            <div className="w-[98px] shrink-0">
+              <ScrubSlider
+                label={tc('fill', 'Scale')}
+                size="xs"
+                min={-20}
+                max={20}
+                step={1}
+                defaultValue={0}
+                unit="px"
+                value={wandSettings.areaScale ?? 0}
+                onChange={(v) => toolStoreActions.updateWandSettings({ areaScale: v })}
               />
             </div>
             <ToggleChip
@@ -987,15 +1089,21 @@ const SelectionOptionsSegment: React.FC<{
                 toolStoreActions.updateWandSettings({ antiAlias: !wandSettings.antiAlias })
               }
             />
-            <ToggleChip
-              active={wandSettings.referMode === 'all'}
-              label={wandSettings.referMode === 'all' ? t('Refer: All') : t('Refer: Active')}
-              onClick={() =>
+            <select
+              aria-label={t('Wand Refer Mode')}
+              value={wandSettings.referMode}
+              onChange={(e) =>
                 toolStoreActions.updateWandSettings({
-                  referMode: wandSettings.referMode === 'all' ? 'active' : 'all',
+                  referMode: e.target.value as 'active' | 'all' | 'reference' | 'selected',
                 })
               }
-            />
+              className={compactSelectClass}
+            >
+              <option value="active">{t('Refer: Active')}</option>
+              <option value="all">{t('Refer: All')}</option>
+              <option value="reference">{t('Refer: Reference')}</option>
+              <option value="selected">{t('Refer: Selected')}</option>
+            </select>
           </>
         )}
 

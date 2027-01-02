@@ -420,11 +420,11 @@ describe('Pro v6 Brush Catalog, Tip Cursor Silhouettes, Surfaces & v5->v6 Migrat
     resetBrushSettingsCache();
   });
 
-  it('defines 50 unique built-in brushes populating all 5 categories with zero duplicates', () => {
-    expect(BUILTIN_BRUSHES).toHaveLength(50);
+  it('defines 56 unique built-in brushes populating all 5 categories with zero duplicates', () => {
+    expect(BUILTIN_BRUSHES).toHaveLength(56);
 
     const ids = BUILTIN_BRUSHES.map((b) => b.id);
-    expect(new Set(ids).size).toBe(50);
+    expect(new Set(ids).size).toBe(56);
 
     const countsByCategory = new Map<string, number>();
     for (const section of BUILTIN_BRUSH_SECTIONS) {
@@ -441,9 +441,9 @@ describe('Pro v6 Brush Catalog, Tip Cursor Silhouettes, Surfaces & v5->v6 Migrat
       'blend',
       'natural-paint',
     ]);
-    expect(countsByCategory.get('pen')).toBe(10);
-    expect(countsByCategory.get('sketch')).toBe(12);
-    expect(countsByCategory.get('brush')).toBe(8);
+    expect(countsByCategory.get('pen')).toBe(11);
+    expect(countsByCategory.get('sketch')).toBe(13);
+    expect(countsByCategory.get('brush')).toBe(12);
     expect(countsByCategory.get('blend')).toBe(6);
     expect(countsByCategory.get('natural-paint')).toBe(14);
     expect(countsByCategory.has('texture-fx')).toBe(false);
@@ -524,7 +524,8 @@ describe('Pro v6 Brush Catalog, Tip Cursor Silhouettes, Surfaces & v5->v6 Migrat
     }
 
     // Verify every Sketch preset enables pressure-to-tooth height physics
-    for (const sketchBrush of BUILTIN_BRUSHES.filter((b) => b.category === 'sketch')) {
+    // Solid Graphite is the one pencil without paper, by design.
+    for (const sketchBrush of BUILTIN_BRUSHES.filter((b) => b.category === 'sketch' && b.id !== 'solid-graphite')) {
       expect(sketchBrush.settings.paperTextureMode, `${sketchBrush.id} mode`).toBe('height');
       expect(sketchBrush.settings.paperTextureEmphasizeDensity, `${sketchBrush.id} emphasizeDensity`).toBe(true);
       expect(sketchBrush.settings.surfaceTextureId, `${sketchBrush.id} surface`).toBeTruthy();

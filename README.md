@@ -112,7 +112,7 @@ For detailed fast motion, start at 1920×1080 and draw the poses at 30 or 60 FPS
 ## Drawing and animation tools
 
 - **Animate** frame by frame, with a timeline, onion skin, and export to GIF, APNG, WebM, MP4 or PNG images.
-- **Draw** with 50 pressure-sensitive brushes, or import Clip Studio `.sut` brushes.
+- **Draw** with pressure-sensitive brushes, or import Clip Studio `.sut` and Photoshop `.abr` brushes.
 - **Edit** with layers, selections, transforms, liquify, rulers, vector layers and filters.
 - **Open** `.ink`, `.psd`, `.psb`, `.clip` and common image files. **Save** as `.ink`, `.psd`, `.psb`, `.png`, `.jpg` or `.webp`.
 - **Draw together** with other people on the same canvas.

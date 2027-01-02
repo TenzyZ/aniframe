@@ -36,7 +36,7 @@ import {
 } from './brushStorage';
 import { saveFileWithDialog } from './fileSaveDialog';
 import { normalizeDualBrushCompositeMode } from './dualBrushConfig';
-import { toolStoreActions } from '../stores';
+import { subToolGroupStoreActions, toolStoreActions } from '../stores';
 import { t } from '../i18n';
 
 export const INKB_FORMAT = 'inkb';
@@ -1009,17 +1009,64 @@ export async function exportBrushToInkbFile(
   };
 }
 
+export const ABR_EXTENSION = '.abr';
+const MAX_SHOWN_FILE_WARNINGS = 20;
+
 export function isSupportedBrushFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
-  return lower.endsWith(INKB_EXTENSION) || lower.endsWith('.sut');
+  return lower.endsWith(INKB_EXTENSION) || lower.endsWith('.sut') || lower.endsWith(ABR_EXTENSION);
+}
+
+export interface ImportedBrushPackResult {
+  brushes: CspBrush[];
+  groupId: string | null;
+  groupName: string | null;
+  fileWarnings: string[];
 }
 
 /**
- * Unified brush importer supporting both `.inkb` (Aniframe Brush) and `.sut` (CSP).
+ * Unified brush importer supporting `.inkb` (Aniframe Brush), `.sut` (CSP), and `.abr` (Photoshop).
+ * Photoshop `.abr` packs always create a new SubTool group named after the file and never modify
+ * or replace existing presets.
  */
-export async function importBrushFile(file: File): Promise<CspBrush> {
+export async function importBrushPackFile(file: File): Promise<ImportedBrushPackResult> {
   const lower = file.name.toLowerCase();
   const buffer = await file.arrayBuffer();
+
+  if (lower.endsWith(ABR_EXTENSION)) {
+    const { parseAbrFile } = await import('./abrParser');
+    const parsed = parseAbrFile(buffer, file.name);
+    const first = parsed.brushes[0];
+    // Notices are read in Brush Studio, per brush. The first brush is the one that opens there.
+    if (parsed.fileWarnings.length > 0) {
+      const shown = parsed.fileWarnings.slice(0, MAX_SHOWN_FILE_WARNINGS);
+      const more = parsed.fileWarnings.length - shown.length;
+      first.importWarnings = [
+        ...shown,
+        ...(more > 0 ? [`${more} more brushes or tips in the file had problems`] : []),
+        ...(first.importWarnings ?? []),
+      ];
+    }
+    for (const brush of parsed.brushes) {
+      await saveCustomBrush(brush);
+    }
+    const baseName = file.name.replace(/^.*[\\/]/, '').replace(/\.abr$/i, '').trim() || 'Photoshop Brushes';
+    const createdGroup = subToolGroupStoreActions.createGroup({
+      name: baseName,
+      initialBrushIds: parsed.brushes.map((b) => b.id),
+      selectTab: true,
+    });
+    toolStoreActions.setToolRaw('brush');
+    const fullSettings = await prepareBrushSettingsForCsp(first);
+    toolStoreActions.updateBrushSettings(fullSettings);
+    return {
+      brushes: parsed.brushes,
+      groupId: createdGroup.id,
+      groupName: createdGroup.name,
+      fileWarnings: parsed.fileWarnings,
+    };
+  }
+
   const parsedBrush = lower.endsWith(INKB_EXTENSION)
     ? parseInkbFile(buffer, file.name)
     : await (await import('./sutParser')).parseSutFile(buffer, file.name);
@@ -1035,5 +1082,19 @@ export async function importBrushFile(file: File): Promise<CspBrush> {
   toolStoreActions.setToolRaw('brush');
   const fullSettings = await prepareBrushSettingsForCsp(parsedBrush);
   toolStoreActions.updateBrushSettings(fullSettings);
-  return parsedBrush;
+  return {
+    brushes: [parsedBrush],
+    groupId: null,
+    groupName: null,
+    fileWarnings: [],
+  };
+}
+
+/**
+ * Unified brush importer supporting `.inkb` (Aniframe Brush), `.sut` (CSP), and `.abr` (Photoshop).
+ * Returns the first imported brush (for `.abr` packs, all brushes are saved into a new file-named group).
+ */
+export async function importBrushFile(file: File): Promise<CspBrush> {
+  const res = await importBrushPackFile(file);
+  return res.brushes[0];
 }

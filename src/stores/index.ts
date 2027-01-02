@@ -109,3 +109,14 @@ export {
   STUDIO_3D_STORAGE_KEY,
 } from './useStudio3DStore';
 export type { Studio3DStoreState } from './useStudio3DStore';
+
+export { useVideoReferenceStore, videoReferenceActions } from './useVideoReferenceStore';
+export type { VideoReferenceState } from './useVideoReferenceStore';
+
+export { useInspectStore, toggleSharpPixels, toggleGreenBacking } from './useInspectStore';
+export type { ScreenPixels } from './useInspectStore';
+
+export { useMotionPlanStore, startMotionMarks, finishMotionMarks, clearMotionPlan } from './useMotionPlanStore';
+export type { MarkKind, MotionPlan } from './useMotionPlanStore';
+export { useCompareGuideStore, removeCompareGuide } from './useCompareGuideStore';
+export type { CompareGuide } from './useCompareGuideStore';

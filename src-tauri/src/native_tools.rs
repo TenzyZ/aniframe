@@ -11,8 +11,8 @@ use ink_engine::document::Document;
 use ink_engine::tools::copy_region::copy_region;
 use ink_engine::tools::transform::{eval_affine_point, AffineState};
 use ink_engine::tools::vector::{
-    commit_new_vector_layer, commit_point_strokes, commit_vector_edit, refuse_vector_pixels,
-    transform_vector_layers, VectorCommitResult, VectorEdit,
+    commit_point_strokes, commit_vector_step, refuse_vector_pixels,
+    transform_vector_layers, VectorCommitResult, VectorEdit, VectorStep,
 };
 use ink_engine::LayerType;
 use ink_engine::collab::{
@@ -27,14 +27,19 @@ use ink_engine::selection::ops::{
 use ink_engine::selection::{
     clear_outside_selection, clear_selection_pixels, copy_selection, cut_selection,
     fill_selection_color, move_selection_to_new_layer, paste_selection, select_lasso,
-    select_layer_alpha, select_magic_wand, select_rect, SelectionCombineMode, SelectionFillResult,
-    SelectionMetaSnapshot, SparseSelectionMask, WandReferMode,
+    select_layer_alpha, select_magic_wand_with_options, select_rect, SelectionCombineMode,
+    SelectionFillResult, SelectionMetaSnapshot, SparseSelectionMask, WandReferMode,
+    WandSelectParams,
 };
 use ink_engine::tiles::{parse_hex_rgba8, RectI32, TileCoord};
+use ink_engine::tools::fill::{
+    enclose_and_fill_document_with_boundary, flood_fill_document_with_selected,
+    paint_unfilled_document_with_boundary,
+};
 use ink_engine::tools::{
     apply_image_op_to_document, commit_gradient_to_document, commit_shape_to_document,
-    compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
-    paint_unfilled_document, pick_color_document_for_layer_with_radius, rasterize_bezier_path,
+    compute_layer_histogram, lasso_fill_document,
+    pick_color_document_for_layer_with_radius, rasterize_bezier_path,
     rasterize_vector_layer,
     recognize_quick_shape, render_gradient_rgba8, render_image_op_preview_rgba, render_shape_rgba8,
     shape_bounds, BezierPathParams, EncloseFillParams, FillOutcome, FilterApplyResult,
@@ -443,6 +448,10 @@ pub async fn native_select_magic_wand(
     anti_alias: Option<bool>,
     refer_mode: Option<WandReferMode>,
     mode: Option<SelectionCombineMode>,
+    close_gap: Option<u32>,
+    area_scale: Option<i32>,
+    boundary_layer_id: Option<String>,
+    selected_layer_ids: Option<Vec<String>>,
 ) -> Result<SelectionMetaSnapshot, String> {
     let (did, snap) = tauri::async_runtime::spawn_blocking(
         move || -> Result<(String, SelectionMetaSnapshot), String> {
@@ -467,6 +476,7 @@ pub async fn native_select_magic_wand(
             // A targeted wand reads a private view, never the artist's selected layer. The layer
             // only has to exist: the edit that follows has its own checks, and tone layers are
             // shaped through a selection.
+            let hidden = hidden_cel_ids.unwrap_or_default();
             if let Some(id) = layer_id.as_deref() {
                 if doc_snap.layer(id).is_none() {
                     return Err(format!("Layer not found: {id}"));
@@ -475,24 +485,32 @@ pub async fn native_select_magic_wand(
                     return Err("A selection is active; clear it before an agent draws".into());
                 }
                 doc_snap.active_layer_id = Some(id.to_owned());
-                for hidden in hidden_cel_ids.unwrap_or_default() {
-                    if hidden != id {
-                        if let Some(layer) = doc_snap.layer_mut(&hidden) {
+                for hidden_id in &hidden {
+                    if hidden_id != id {
+                        if let Some(layer) = doc_snap.layer_mut(hidden_id) {
                             layer.meta.visible = false;
                         }
                     }
                 }
             }
+            let wand_params = WandSelectParams {
+                start_x: x,
+                start_y: y,
+                tolerance: tolerance.unwrap_or(32.0),
+                contiguous: contiguous.unwrap_or(true),
+                anti_alias: anti_alias.unwrap_or(true),
+                close_gap: close_gap.unwrap_or(0),
+                area_scale: area_scale.unwrap_or(0),
+                refer_mode: refer_mode.unwrap_or(WandReferMode::Active),
+                mode: mode.unwrap_or(SelectionCombineMode::Replace),
+                boundary_layer_id,
+                selected_layer_ids: selected_layer_ids.unwrap_or_default(),
+                hidden_layer_ids: if layer_id.is_none() { hidden } else { Vec::new() },
+            };
             let s = crate::system_perf::run_on_worker_pool(|| {
-                select_magic_wand(
+                select_magic_wand_with_options(
                     &mut doc_snap,
-                    x,
-                    y,
-                    tolerance.unwrap_or(32.0),
-                    contiguous.unwrap_or(true),
-                    anti_alias.unwrap_or(true),
-                    refer_mode.unwrap_or(WandReferMode::Active),
-                    mode.unwrap_or(SelectionCombineMode::Replace),
+                    &wand_params,
                     Some(scratch.as_ref()),
                 )
             })?;
@@ -513,15 +531,9 @@ pub async fn native_select_magic_wand(
                 doc.dirty_for_render = true;
                 s
             } else {
-                let fresh = select_magic_wand(
+                let fresh = select_magic_wand_with_options(
                     doc,
-                    x,
-                    y,
-                    tolerance.unwrap_or(32.0),
-                    contiguous.unwrap_or(true),
-                    anti_alias.unwrap_or(true),
-                    refer_mode.unwrap_or(WandReferMode::Active),
-                    mode.unwrap_or(SelectionCombineMode::Replace),
+                    &wand_params,
                     Some(scratch.as_ref()),
                 )?;
                 doc.dirty_for_render = true;
@@ -1322,18 +1334,56 @@ pub fn native_liquify_cancel() {
 // 3. Direct Rust Flood Fill, Lasso Fill, Smart Line Fill & Eyedropper
 // ============================================================================
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeFloodFillParams {
+    #[serde(flatten)]
+    pub params: FloodFillParams,
+    #[serde(default)]
+    pub selected_layer_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeEncloseFillParams {
+    #[serde(flatten)]
+    pub params: EncloseFillParams,
+    #[serde(default)]
+    pub boundary_layer_id: Option<String>,
+    #[serde(default)]
+    pub selected_layer_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePaintUnfilledParams {
+    #[serde(flatten)]
+    pub params: PaintUnfilledParams,
+    #[serde(default)]
+    pub boundary_layer_id: Option<String>,
+    #[serde(default)]
+    pub selected_layer_ids: Vec<String>,
+}
+
 #[tauri::command]
 pub async fn native_flood_fill_doc(
     app: tauri::AppHandle,
     doc_id: Option<String>,
-    params: FloodFillParams,
+    params: NativeFloodFillParams,
 ) -> Result<FillOutcome, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
     let did_clone = did.clone();
     let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
         run_off_lock_single_layer_op(
             &did_clone,
-            |doc, scratch| flood_fill_document(doc, &params, scratch),
+            |doc, scratch| {
+                flood_fill_document_with_selected(
+                    doc,
+                    &params.params,
+                    &params.selected_layer_ids,
+                    scratch,
+                )
+            },
             |r| r.modified.then_some(r.layer_id.as_str()),
         )
     })
@@ -1374,14 +1424,22 @@ pub async fn native_lasso_fill_doc(
 pub async fn native_enclose_fill_doc(
     app: tauri::AppHandle,
     doc_id: Option<String>,
-    params: EncloseFillParams,
+    params: NativeEncloseFillParams,
 ) -> Result<FillOutcome, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
     let did_clone = did.clone();
     let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
         run_off_lock_single_layer_op(
             &did_clone,
-            |doc, scratch| enclose_and_fill_document(doc, &params, scratch),
+            |doc, scratch| {
+                enclose_and_fill_document_with_boundary(
+                    doc,
+                    &params.params,
+                    params.boundary_layer_id.as_deref(),
+                    &params.selected_layer_ids,
+                    scratch,
+                )
+            },
             |r| r.modified.then_some(r.layer_id.as_str()),
         )
     })
@@ -1398,14 +1456,22 @@ pub async fn native_enclose_fill_doc(
 pub async fn native_paint_unfilled_doc(
     app: tauri::AppHandle,
     doc_id: Option<String>,
-    params: PaintUnfilledParams,
+    params: NativePaintUnfilledParams,
 ) -> Result<FillOutcome, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
     let did_clone = did.clone();
     let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
         run_off_lock_single_layer_op(
             &did_clone,
-            |doc, scratch| paint_unfilled_document(doc, &params, scratch),
+            |doc, scratch| {
+                paint_unfilled_document_with_boundary(
+                    doc,
+                    &params.params,
+                    params.boundary_layer_id.as_deref(),
+                    &params.selected_layer_ids,
+                    scratch,
+                )
+            },
             |r| r.modified.then_some(r.layer_id.as_str()),
         )
     })
@@ -2029,7 +2095,7 @@ pub struct NewVectorLayer {
 }
 
 /// The only way strokes change: by ID, with the pixels, as one undo step. With `new_layer` the
-/// layer is created in the same step.
+/// layer is created in the same step, and `step` adds timing and opacity changes to it.
 #[tauri::command]
 pub async fn native_vector_commit(
     app: tauri::AppHandle,
@@ -2039,25 +2105,23 @@ pub async fn native_vector_commit(
     label: Option<String>,
     record_history: Option<bool>,
     new_layer: Option<NewVectorLayer>,
+    step: Option<VectorStep>,
 ) -> Result<VectorCommitResult, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
-    write_vector_layer(&app, did, move |doc, scratch| match new_layer {
-        Some(new) => commit_new_vector_layer(
-            doc,
-            new.layer,
-            new.insert_index,
-            edit,
-            label.as_deref().unwrap_or(""),
-            scratch,
-        ),
-        None => commit_vector_edit(
+    write_vector_layer(&app, did, move |doc, scratch| {
+        let new_layer = new_layer.map(|new| (new.layer, new.insert_index));
+        // A new layer without a label is named after itself.
+        let unnamed = if new_layer.is_some() { "" } else { "Edit Vector Layer" };
+        commit_vector_step(
             doc,
             &layer_id,
+            new_layer,
             edit,
-            label.as_deref().unwrap_or("Edit Vector Layer"),
+            label.as_deref().unwrap_or(unnamed),
             record_history.unwrap_or(true),
+            step.unwrap_or_default(),
             scratch,
-        ),
+        )
     })
     .await
 }

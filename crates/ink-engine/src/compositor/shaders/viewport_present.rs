@@ -27,6 +27,8 @@ struct ViewportPresentUniforms {
     canvas_tex_params: vec4<f32>,
     // scene_info = [scene_w, scene_h, scene_scale (comp_dpr / output_dpr), 0.0]
     scene_info: vec4<f32>,
+    // Solid colour behind the artwork (w > 0), in place of paper or checkerboard
+    backing_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ViewportPresentUniforms;
@@ -372,9 +374,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(apply_bayer_dither_rgb(shaded, px_coord), 1.0);
     }
 
-    // Artboard background: 16px document-space checkerboard or white paper
+    // Artboard background: green backing, 16px document-space checkerboard or white paper
     var bg_rgb: vec3<f32>;
-    if (u.flags0.x != 0u) {
+    if (u.backing_color.w > 0.0) {
+        bg_rgb = u.backing_color.rgb;
+    } else if (u.flags0.x != 0u) {
         let check_coord = floor(doc_coord / 16.0);
         let check = abs((check_coord.x + check_coord.y) - 2.0 * floor((check_coord.x + check_coord.y) * 0.5));
         if (check > 0.5) {
@@ -391,7 +395,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let art_rgb = clamp(scene_premul.rgb + bg_rgb * (1.0 - art_a), vec3<f32>(0.0), vec3<f32>(1.0));
 
     // Apply document-level canvas/paper surface texture overlay strictly above all layers
-    let tex_weight = select(1.0, art_a, u.flags0.x != 0u);
+    let tex_weight = select(1.0, art_a, u.flags0.x != 0u || u.backing_color.w > 0.0);
     let textured_rgb = apply_canvas_texture_overlay(art_rgb, doc_coord, tex_weight);
 
     // Apply CMYK Soft Proofing, Gamut Warning, and Live Perceptual Value Check strictly inside artboard

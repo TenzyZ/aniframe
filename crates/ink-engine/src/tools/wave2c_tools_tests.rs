@@ -1798,3 +1798,925 @@ fn test_wave2c_shape_dashed_rect_and_rounded_rect_continuous_perimeter() {
         "Dashed RoundedRect should paint smooth dash segment along curved corner arc"
     );
 }
+
+fn draw_box_outline(
+    doc: &mut Document,
+    layer_id: &str,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: u32,
+    rgba: [u8; 4],
+) {
+    let w = (x1 - x0 + 1) as u32;
+    let h = (y1 - y0 + 1) as u32;
+    fill_layer_rect(doc, layer_id, x0, y0, w, thickness, rgba);
+    fill_layer_rect(doc, layer_id, x0, y1 - thickness as i32 + 1, w, thickness, rgba);
+    fill_layer_rect(doc, layer_id, x0, y0, thickness, h, rgba);
+    fill_layer_rect(doc, layer_id, x1 - thickness as i32 + 1, y0, thickness, h, rgba);
+}
+
+fn read_sel_alpha(doc: &Document, x: i32, y: i32) -> u8 {
+    doc.selection
+        .as_ref()
+        .map_or(0, |s| s.read_rect(RectI32::new(x, y, 1, 1))[0])
+}
+
+#[test]
+fn m2_regression_all_four_tools_share_reference_folder_ink_and_none() {
+    use crate::selection::{
+        select_magic_wand_with_options, SelectionCombineMode, WandReferMode, WandSelectParams,
+    };
+    use crate::tools::fill::NO_REFERENCE_LAYER_ERROR;
+
+    let build_stack = |folder_ref: bool, ink_ref: bool, folder_visible: bool| -> Document {
+        let mut doc = make_doc("m2-ref-reg", 128, 128, "transparent");
+        let flats_id = doc.active_layer_id.clone().unwrap();
+        // Paint a vertical red strip on flats to prove active layer is NOT the reference boundary.
+        fill_layer_rect(&mut doc, &flats_id, 52, 20, 4, 90, [220, 40, 40, 255]);
+
+        // Ink inside a folder above flats.
+        let mut folder = LayerNodeMeta::new_folder("ink-folder", "Ink Folder");
+        folder.is_reference = Some(folder_ref);
+        folder.visible = folder_visible;
+        doc.add_layer(folder, Some(0), false, false);
+
+        let mut ink = LayerNodeMeta::new_raster("ink", "Ink");
+        ink.parent_id = Some("ink-folder".to_string());
+        ink.is_reference = Some(ink_ref);
+        doc.add_layer(ink, Some(1), false, false);
+        draw_box_outline(&mut doc, "ink", 28, 28, 99, 99, 3, [0, 0, 0, 255]);
+
+        // Unrelated visible guide ABOVE the ink folder splitting the box at x=64.
+        let guide = LayerNodeMeta::new_raster("guide", "Guide");
+        doc.add_layer(guide, Some(0), false, false);
+        fill_layer_rect(&mut doc, "guide", 63, 10, 3, 108, [0, 120, 255, 255]);
+
+        doc.active_layer_id = Some(flats_id);
+        doc
+    };
+
+    for (label, folder_ref, ink_ref) in [
+        ("folder-marked", true, false),
+        ("ink-only-marked", false, true),
+    ] {
+        // 1. Magic Wand
+        let mut d_wand = build_stack(folder_ref, ink_ref, true);
+        let snap = select_magic_wand_with_options(
+            &mut d_wand,
+            &WandSelectParams {
+                start_x: 42,
+                start_y: 64,
+                tolerance: 10.0,
+                contiguous: true,
+                anti_alias: false,
+                refer_mode: WandReferMode::Reference,
+                mode: SelectionCombineMode::Replace,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{label}: wand failed: {e}"));
+        assert!(snap.active, "{label}: wand should select interior");
+        assert_eq!(read_sel_alpha(&d_wand, 42, 64), 255, "{label}: wand left interior");
+        assert_eq!(
+            read_sel_alpha(&d_wand, 80, 64),
+            255,
+            "{label}: wand must ignore unrelated guide at x=64 and flats strip at x=52"
+        );
+        assert_eq!(read_sel_alpha(&d_wand, 10, 10), 0, "{label}: wand must stop at ink box");
+
+        // 2. Bucket Fill
+        let mut d_bucket = build_stack(folder_ref, ink_ref, true);
+        let target = d_bucket.active_layer_id.clone().unwrap();
+        let bres = flood_fill_document(
+            &mut d_bucket,
+            &FloodFillParams {
+                x: 42,
+                y: 64,
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                boundary_layer_id: None,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{label}: bucket failed: {e}"));
+        assert!(bres.modified, "{label}: bucket should modify");
+        assert_eq!(read_pixel(&d_bucket, &target, 42, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_bucket, &target, 80, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_bucket, &target, 10, 10)[3], 0);
+
+        // 3. Enclose & Fill
+        let mut d_enc = build_stack(folder_ref, ink_ref, true);
+        let target_enc = d_enc.active_layer_id.clone().unwrap();
+        let eres = enclose_and_fill_document(
+            &mut d_enc,
+            &EncloseFillParams {
+                points: vec![[18.0, 18.0], [110.0, 18.0], [110.0, 110.0], [18.0, 110.0]],
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                enclose_target: EncloseTarget::AllEnclosed,
+                layer_id: Some(target_enc.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{label}: enclose failed: {e}"));
+        assert!(eres.modified, "{label}: enclose should modify");
+        assert_eq!(read_pixel(&d_enc, &target_enc, 42, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_enc, &target_enc, 80, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_enc, &target_enc, 10, 10)[3], 0);
+
+        // 4. Paint Unfilled (clear the flats strip first so paint_unfilled treats interior as unfilled)
+        let mut d_pu = build_stack(folder_ref, ink_ref, true);
+        let target_pu = d_pu.active_layer_id.clone().unwrap();
+        fill_layer_rect(&mut d_pu, &target_pu, 52, 20, 4, 90, [0, 0, 0, 0]);
+        let pres = paint_unfilled_document(
+            &mut d_pu,
+            &PaintUnfilledParams {
+                points: vec![[42.0, 46.0], [84.0, 84.0]],
+                brush_radius: 10.0,
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                layer_id: Some(target_pu.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{label}: paint_unfilled failed: {e}"));
+        assert!(pres.modified, "{label}: paint_unfilled should modify");
+        assert_eq!(read_pixel(&d_pu, &target_pu, 42, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_pu, &target_pu, 80, 64), [0x22, 0xcc, 0x66, 255]);
+        assert_eq!(read_pixel(&d_pu, &target_pu, 10, 10)[3], 0);
+
+        // Verify all four tools resolved the exact same interior pixels across the entire box.
+        for y in 20..108 {
+            for x in 20..108 {
+                let w_in = read_sel_alpha(&d_wand, x, y) > 0;
+                let b_in = read_pixel(&d_bucket, &target, x, y) == [0x22, 0xcc, 0x66, 255];
+                let e_in = read_pixel(&d_enc, &target_enc, x, y) == [0x22, 0xcc, 0x66, 255];
+                let p_in = read_pixel(&d_pu, &target_pu, x, y) == [0x22, 0xcc, 0x66, 255];
+                assert!(
+                    w_in == b_in && b_in == e_in && e_in == p_in,
+                    "{label}: boundary mismatch at ({x},{y}): wand={w_in}, bucket={b_in}, enclose={e_in}, paint_unfilled={p_in}"
+                );
+            }
+        }
+    }
+
+    // Neither marked Reference (and also hidden Reference folder): all four do nothing and return NO_REFERENCE_LAYER_ERROR!
+    for (case_label, folder_ref, folder_visible) in [
+        ("no-reference", false, true),
+        ("hidden-reference-folder", true, false),
+    ] {
+        let mut doc = build_stack(folder_ref, false, folder_visible);
+        let target = doc.active_layer_id.clone().unwrap();
+
+        let w_err = select_magic_wand_with_options(
+            &mut doc,
+            &WandSelectParams {
+                start_x: 42,
+                start_y: 64,
+                tolerance: 10.0,
+                contiguous: true,
+                anti_alias: false,
+                refer_mode: WandReferMode::Reference,
+                mode: SelectionCombineMode::Replace,
+                ..Default::default()
+            },
+            None,
+        )
+        .expect_err(&format!("{case_label}: wand must refuse when no Reference layer is visible"));
+        assert_eq!(w_err, NO_REFERENCE_LAYER_ERROR);
+        assert!(doc.selection.is_none(), "{case_label}: wand must not create a selection");
+
+        let b_err = flood_fill_document(
+            &mut doc,
+            &FloodFillParams {
+                x: 42,
+                y: 64,
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                boundary_layer_id: None,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .expect_err(&format!("{case_label}: bucket must refuse"));
+        assert_eq!(b_err, NO_REFERENCE_LAYER_ERROR);
+        assert_eq!(read_pixel(&doc, &target, 42, 64)[3], 0);
+
+        let e_err = enclose_and_fill_document(
+            &mut doc,
+            &EncloseFillParams {
+                points: vec![[18.0, 18.0], [110.0, 18.0], [110.0, 110.0], [18.0, 110.0]],
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                enclose_target: EncloseTarget::AllEnclosed,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .expect_err(&format!("{case_label}: enclose must refuse"));
+        assert_eq!(e_err, NO_REFERENCE_LAYER_ERROR);
+        assert_eq!(read_pixel(&doc, &target, 42, 64)[3], 0);
+
+        let p_err = paint_unfilled_document(
+            &mut doc,
+            &PaintUnfilledParams {
+                points: vec![[42.0, 46.0], [84.0, 84.0]],
+                brush_radius: 10.0,
+                color: "#22cc66".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .expect_err(&format!("{case_label}: paint_unfilled must refuse"));
+        assert_eq!(p_err, NO_REFERENCE_LAYER_ERROR);
+        assert_eq!(read_pixel(&doc, &target, 42, 64)[3], 0);
+    }
+}
+
+#[test]
+fn m2_all_four_tools_honor_mask_clipping_opacity_and_adjustment_identically() {
+    use crate::selection::{
+        select_magic_wand_with_options, SelectionCombineMode, WandReferMode, WandSelectParams,
+    };
+
+    // Build a Reference folder with:
+    // - An ancestor folder mask that hides a vertical divider at x=64 inside the box,
+    // - A clipped overhang layer whose pixels extend across the entire interior (must NEVER block outside base!),
+    // - A clipped adjustment layer (Levels) inside the folder.
+    let build = || -> Document {
+        let mut doc = make_doc("m2-parity", 128, 128, "transparent");
+        let flats_id = doc.active_layer_id.clone().unwrap();
+
+        let mut folder = LayerNodeMeta::new_folder("ref-fld", "Ref Folder");
+        folder.is_reference = Some(true);
+        folder.opacity = 0.8;
+        doc.add_layer(folder, Some(0), false, false);
+        // Folder mask hides ONLY the interior divider x in 60..68, y in 30..98 so top/bottom box walls stay sealed!
+        set_mask_tile_0_0(&mut doc, "ref-fld", |x, y| {
+            if (60..68).contains(&x) && (30..98).contains(&y) {
+                0
+            } else {
+                255
+            }
+        });
+
+        let mut base = LayerNodeMeta::new_raster("ink", "Ink");
+        base.parent_id = Some("ref-fld".to_string());
+        doc.add_layer(base, Some(1), false, false);
+        draw_box_outline(&mut doc, "ink", 24, 24, 103, 103, 3, [0, 0, 0, 255]);
+        // Vertical divider inside box masked out by the ancestor folder mask
+        fill_layer_rect(&mut doc, "ink", 63, 30, 2, 68, [0, 0, 0, 255]);
+
+        // Zero-opacity horizontal divider inside Reference folder must NOT block any of the four tools!
+        let mut zero_op = LayerNodeMeta::new_raster("zero-op", "Zero Opacity");
+        zero_op.parent_id = Some("ref-fld".to_string());
+        zero_op.opacity = 0.0;
+        doc.add_layer(zero_op, Some(1), false, false);
+        fill_layer_rect(&mut doc, "zero-op", 26, 63, 76, 3, [0, 0, 0, 255]);
+
+        // Clipped layer above ink paints full canvas red — outside ink's alpha it must NOT block!
+        let mut clip = LayerNodeMeta::new_raster("clip", "Clip");
+        clip.parent_id = Some("ref-fld".to_string());
+        clip.clipped = Some(true);
+        doc.add_layer(clip, Some(1), false, false);
+        fill_layer_rect(&mut doc, "clip", 0, 0, 128, 128, [255, 0, 0, 255]);
+
+        // Adjustment layer inside the reference folder (Levels)
+        let mut adj = LayerNodeMeta::new_raster("adj", "Levels");
+        adj.parent_id = Some("ref-fld".to_string());
+        adj.layer_type = LayerType::Adjustment;
+        adj.adjustment_data = Some(serde_json::json!({
+            "type": "levels",
+            "blackPoint": 0.0,
+            "whitePoint": 255.0,
+            "gamma": 1.0,
+            "outputMin": 0.0,
+            "outputMax": 200.0,
+            "channel": "rgb"
+        }));
+        doc.add_layer(adj, Some(1), false, false);
+
+        doc.active_layer_id = Some(flats_id);
+        doc
+    };
+
+    // Wand
+    let mut d_wand = build();
+    let snap = select_magic_wand_with_options(
+        &mut d_wand,
+        &WandSelectParams {
+            start_x: 40,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            refer_mode: WandReferMode::Reference,
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(snap.active);
+    assert_eq!(read_sel_alpha(&d_wand, 40, 64), 255, "wand must not be blocked by clipped overhang");
+    assert_eq!(read_sel_alpha(&d_wand, 85, 64), 255, "wand must honor ancestor folder mask hiding divider");
+    assert_eq!(read_sel_alpha(&d_wand, 10, 10), 0, "wand must still stop at unmasked ink box");
+
+    // Bucket
+    let mut d_bucket = build();
+    let target = d_bucket.active_layer_id.clone().unwrap();
+    assert!(
+        flood_fill_document(
+            &mut d_bucket,
+            &FloodFillParams {
+                x: 40,
+                y: 64,
+                color: "#1199dd".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                boundary_layer_id: None,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_bucket, &target, 85, 64), [0x11, 0x99, 0xdd, 255]);
+    assert_eq!(read_pixel(&d_bucket, &target, 10, 10)[3], 0);
+
+    // Enclose & Fill
+    let mut d_enc = build();
+    let target_e = d_enc.active_layer_id.clone().unwrap();
+    assert!(
+        enclose_and_fill_document(
+            &mut d_enc,
+            &EncloseFillParams {
+                points: vec![[14.0, 14.0], [114.0, 14.0], [114.0, 114.0], [14.0, 114.0]],
+                color: "#1199dd".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                enclose_target: EncloseTarget::AllEnclosed,
+                layer_id: Some(target_e.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_enc, &target_e, 85, 64), [0x11, 0x99, 0xdd, 255]);
+    assert_eq!(read_pixel(&d_enc, &target_e, 10, 10)[3], 0);
+
+    // Paint Unfilled
+    let mut d_pu = build();
+    let target_p = d_pu.active_layer_id.clone().unwrap();
+    assert!(
+        paint_unfilled_document(
+            &mut d_pu,
+            &PaintUnfilledParams {
+                points: vec![[40.0, 46.0], [88.0, 86.0]],
+                brush_radius: 12.0,
+                color: "#1199dd".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferReference,
+                layer_id: Some(target_p.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_pu, &target_p, 85, 64), [0x11, 0x99, 0xdd, 255]);
+    assert_eq!(read_pixel(&d_pu, &target_p, 10, 10)[3], 0);
+}
+
+/// Sketches are often turned down to a faint guide. Picked as the boundary, alone or as a folder,
+/// their lines hold as well as at full strength.
+#[test]
+fn a_faint_layer_or_folder_picked_as_the_boundary_still_holds() {
+    use crate::selection::{select_magic_wand_with_options, WandReferMode, WandSelectParams};
+    for (named, how) in ["sketch", "folder"].into_iter().flat_map(|n| ["named", "reference", "selected"].map(|h| (n, h))) {
+        let mut doc = make_doc("faint", 128, 128, "transparent");
+        let mut folder = LayerNodeMeta::new_folder("folder", "Rough");
+        folder.opacity = 0.1;
+        folder.is_reference = Some(how == "reference" && named == "folder");
+        doc.add_layer(folder, Some(0), false, false);
+        let mut sketch = LayerNodeMeta::new_raster("sketch", "Sketch");
+        sketch.is_reference = Some(how == "reference" && named == "sketch");
+        sketch.parent_id = Some("folder".to_string());
+        // Inside a picked folder a layer's own opacity still counts.
+        sketch.opacity = if named == "sketch" { 0.1 } else { 1.0 };
+        doc.add_layer(sketch, Some(1), false, false);
+        draw_box_outline(&mut doc, "sketch", 24, 24, 103, 103, 3, [0, 0, 0, 255]);
+        let picked = select_magic_wand_with_options(
+            &mut doc,
+            &WandSelectParams {
+                start_x: 64,
+                start_y: 64,
+                boundary_layer_id: (how == "named").then(|| named.to_string()),
+                selected_layer_ids: vec![named.to_string()],
+                refer_mode: if how == "reference" { WandReferMode::Reference } else { WandReferMode::Selected },
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let bounds = picked.bounds;
+        assert!(
+            picked.active && bounds.x >= 24 && bounds.y >= 24 && bounds.width <= 80 && bounds.height <= 80,
+            "{named}, {how}: the selection leaked out of the box: {bounds:?}"
+        );
+    }
+}
+
+#[test]
+fn m2_wand_close_gap_closes_break_preserves_narrow_tips_and_grows_under_ink() {
+    use crate::selection::{
+        select_magic_wand_with_options, SelectionCombineMode, WandReferMode, WandSelectParams,
+    };
+
+    let mut doc = make_doc("m2-wand-gap", 128, 128, "transparent");
+    let line_id = doc.active_layer_id.clone().unwrap();
+
+    // Polygon with 4px top/bottom walls, 6px right-wall break at y=[61..=66], and sharp left V-tip at (24, 64).
+    let mut buf = vec![0u8; 128 * 128 * 4];
+    let mut set_black = |x: i32, y: i32| {
+        if (0..128).contains(&x) && (0..128).contains(&y) {
+            let o = (y as usize * 128 + x as usize) * 4;
+            buf[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    };
+    for x in 50..=90 {
+        for t in 0..4 {
+            set_black(x, 30 - t);
+            set_black(x, 98 + t);
+        }
+    }
+    for y in 27..=101 {
+        if (61..=66).contains(&y) {
+            continue;
+        }
+        set_black(90, y);
+        set_black(91, y);
+    }
+    for step in 0..=80 {
+        let t = step as f32 / 80.0;
+        let x = (24.0 + (50.0 - 24.0) * t).round() as i32;
+        let yt = (64.0 + (30.0 - 64.0) * t).round() as i32;
+        let yb = (64.0 + (98.0 - 64.0) * t).round() as i32;
+        for d in -1..=0 {
+            set_black(x, yt + d);
+            set_black(x, yb - d);
+        }
+    }
+    doc.layer_mut(&line_id)
+        .unwrap()
+        .grid
+        .write_rgba8_rect(&buf, RectI32::new(0, 0, 128, 128), 128, None)
+        .unwrap();
+
+    // 1. Default (close_gap=0, area_scale=0): leaks through the 6px break just like before.
+    select_magic_wand_with_options(
+        &mut doc,
+        &WandSelectParams {
+            start_x: 65,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            close_gap: 0,
+            area_scale: 0,
+            refer_mode: WandReferMode::Active,
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(read_sel_alpha(&doc, 110, 64), 255, "default close_gap=0 keeps legacy leak");
+
+    // 2. close_gap=6: closes the 6px break, recovers narrow interior V-tip, zero exterior leak!
+    select_magic_wand_with_options(
+        &mut doc,
+        &WandSelectParams {
+            start_x: 65,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            close_gap: 6,
+            area_scale: 0,
+            refer_mode: WandReferMode::Active,
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(read_sel_alpha(&doc, 65, 64), 255, "interior selected");
+    assert_eq!(
+        read_sel_alpha(&doc, 28, 64),
+        255,
+        "narrow V-tip must stay selected with close_gap"
+    );
+    assert_eq!(read_sel_alpha(&doc, 70, 30), 0, "without area_scale, ink line itself is not selected");
+    for y in 0..128 {
+        for x in 92..128 {
+            assert_eq!(
+                read_sel_alpha(&doc, x, y),
+                0,
+                "close_gap must prevent leak or nub at ({x},{y})"
+            );
+        }
+    }
+
+    // 3. close_gap=6 + area_scale=2: grows under the 4px ink wall up to centerline, never bleeds past!
+    select_magic_wand_with_options(
+        &mut doc,
+        &WandSelectParams {
+            start_x: 65,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            close_gap: 6,
+            area_scale: 2,
+            refer_mode: WandReferMode::Active,
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        read_sel_alpha(&doc, 70, 30),
+        255,
+        "area_scale=+2 must grow selection under inner edge of ink"
+    );
+    assert_eq!(
+        read_sel_alpha(&doc, 70, 29),
+        255,
+        "area_scale=+2 must reach medial centerline of 4px ink"
+    );
+    assert_eq!(
+        read_sel_alpha(&doc, 70, 26),
+        0,
+        "centerline guard must never bleed past ink to exterior"
+    );
+    assert_eq!(read_sel_alpha(&doc, 110, 64), 0, "exterior still unselected");
+}
+
+#[test]
+fn m2_selected_layers_and_folders_source_ignores_unrelated_visible_layers() {
+    use crate::selection::{
+        select_magic_wand_with_options, SelectionCombineMode, WandReferMode, WandSelectParams,
+    };
+    use crate::tools::fill::{
+        enclose_and_fill_document_with_boundary, flood_fill_document_with_selected,
+        paint_unfilled_document_with_boundary,
+    };
+
+    let build = || -> Document {
+        let mut doc = make_doc("m2-selected", 128, 128, "transparent");
+        let flats_id = doc.active_layer_id.clone().unwrap();
+
+        let folder = LayerNodeMeta::new_folder("lines-folder", "Lines Folder");
+        doc.add_layer(folder, Some(0), false, false);
+
+        let mut ink = LayerNodeMeta::new_raster("ink", "Ink");
+        ink.parent_id = Some("lines-folder".to_string());
+        doc.add_layer(ink, Some(1), false, false);
+        draw_box_outline(&mut doc, "ink", 28, 28, 99, 99, 3, [0, 0, 0, 255]);
+
+        // Hidden draft inside the selected folder must NOT block!
+        let mut hidden_draft = LayerNodeMeta::new_raster("draft", "Draft");
+        hidden_draft.parent_id = Some("lines-folder".to_string());
+        hidden_draft.visible = false;
+        doc.add_layer(hidden_draft, Some(1), false, false);
+        fill_layer_rect(&mut doc, "draft", 63, 20, 3, 90, [0, 0, 0, 255]);
+
+        // Unrelated visible guide outside the selected folder must be ignored!
+        let guide = LayerNodeMeta::new_raster("guide", "Guide");
+        doc.add_layer(guide, Some(0), false, false);
+        fill_layer_rect(&mut doc, "guide", 63, 10, 3, 108, [255, 0, 255, 255]);
+
+        doc.active_layer_id = Some(flats_id);
+        doc
+    };
+
+    let sel_ids = vec!["lines-folder".to_string()];
+
+    // 1. Wand Selected
+    let mut d_wand = build();
+    select_magic_wand_with_options(
+        &mut d_wand,
+        &WandSelectParams {
+            start_x: 42,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            refer_mode: WandReferMode::Selected,
+            selected_layer_ids: sel_ids.clone(),
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(read_sel_alpha(&d_wand, 42, 64), 255);
+    assert_eq!(read_sel_alpha(&d_wand, 80, 64), 255, "wand selected must ignore unrelated guide");
+    assert_eq!(read_sel_alpha(&d_wand, 10, 10), 0);
+
+    // 2. Bucket Selected
+    let mut d_bucket = build();
+    let target = d_bucket.active_layer_id.clone().unwrap();
+    assert!(
+        flood_fill_document_with_selected(
+            &mut d_bucket,
+            &FloodFillParams {
+                x: 42,
+                y: 64,
+                color: "#33bb55".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferSelected,
+                boundary_layer_id: None,
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            &sel_ids,
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_bucket, &target, 80, 64), [0x33, 0xbb, 0x55, 255]);
+    assert_eq!(read_pixel(&d_bucket, &target, 10, 10)[3], 0);
+
+    // 3. Enclose & Fill Selected
+    let mut d_enc = build();
+    let target_e = d_enc.active_layer_id.clone().unwrap();
+    assert!(
+        enclose_and_fill_document_with_boundary(
+            &mut d_enc,
+            &EncloseFillParams {
+                points: vec![[18.0, 18.0], [110.0, 18.0], [110.0, 110.0], [18.0, 110.0]],
+                color: "#33bb55".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferSelected,
+                enclose_target: EncloseTarget::AllEnclosed,
+                layer_id: Some(target_e.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+            &sel_ids,
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_enc, &target_e, 80, 64), [0x33, 0xbb, 0x55, 255]);
+    assert_eq!(read_pixel(&d_enc, &target_e, 10, 10)[3], 0);
+
+    // 4. Paint Unfilled Selected
+    let mut d_pu = build();
+    let target_p = d_pu.active_layer_id.clone().unwrap();
+    assert!(
+        paint_unfilled_document_with_boundary(
+            &mut d_pu,
+            &PaintUnfilledParams {
+                points: vec![[42.0, 46.0], [84.0, 84.0]],
+                brush_radius: 10.0,
+                color: "#33bb55".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferSelected,
+                layer_id: Some(target_p.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+            &sel_ids,
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_pu, &target_p, 80, 64), [0x33, 0xbb, 0x55, 255]);
+    assert_eq!(read_pixel(&d_pu, &target_p, 10, 10)[3], 0);
+}
+
+#[test]
+fn m2_boundary_layer_id_folder_works_for_wand_bucket_enclose_and_paint_unfilled() {
+    use crate::selection::{
+        select_magic_wand_with_options, SelectionCombineMode, WandReferMode, WandSelectParams,
+    };
+    use crate::tools::fill::{
+        enclose_and_fill_document_with_boundary, paint_unfilled_document_with_boundary,
+    };
+
+    let build = || -> Document {
+        let mut doc = make_doc("m2-folder-boundary", 128, 128, "transparent");
+        let flats_id = doc.active_layer_id.clone().unwrap();
+
+        // Folder NOT marked Reference, containing two children that together enclose a box!
+        let folder = LayerNodeMeta::new_folder("line-group", "Line Group");
+        doc.add_layer(folder, Some(0), false, false);
+
+        let mut top_half = LayerNodeMeta::new_raster("top-lines", "Top Lines");
+        top_half.parent_id = Some("line-group".to_string());
+        doc.add_layer(top_half, Some(1), false, false);
+        fill_layer_rect(&mut doc, "top-lines", 28, 28, 72, 3, [0, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "top-lines", 28, 28, 3, 38, [0, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "top-lines", 97, 28, 3, 38, [0, 0, 0, 255]);
+
+        let mut bot_half = LayerNodeMeta::new_raster("bot-lines", "Bot Lines");
+        bot_half.parent_id = Some("line-group".to_string());
+        doc.add_layer(bot_half, Some(1), false, false);
+        fill_layer_rect(&mut doc, "bot-lines", 28, 97, 72, 3, [0, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "bot-lines", 28, 62, 3, 38, [0, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "bot-lines", 97, 62, 3, 38, [0, 0, 0, 255]);
+
+        // Unrelated visible guide splitting the box at x=64
+        let guide = LayerNodeMeta::new_raster("guide", "Guide");
+        doc.add_layer(guide, Some(0), false, false);
+        fill_layer_rect(&mut doc, "guide", 63, 10, 3, 108, [255, 80, 0, 255]);
+
+        doc.active_layer_id = Some(flats_id);
+        doc
+    };
+
+    // 1. Wand with boundary_layer_id = folder
+    let mut d_wand = build();
+    select_magic_wand_with_options(
+        &mut d_wand,
+        &WandSelectParams {
+            start_x: 42,
+            start_y: 64,
+            tolerance: 10.0,
+            contiguous: true,
+            anti_alias: false,
+            refer_mode: WandReferMode::Active,
+            boundary_layer_id: Some("line-group".to_string()),
+            mode: SelectionCombineMode::Replace,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(read_sel_alpha(&d_wand, 42, 64), 255);
+    assert_eq!(read_sel_alpha(&d_wand, 80, 64), 255, "wand folder boundary ignores guide");
+    assert_eq!(read_sel_alpha(&d_wand, 10, 10), 0, "wand folder boundary closes box across both children");
+
+    // 2. Bucket Fill with boundary_layer_id = folder
+    let mut d_bucket = build();
+    let target = d_bucket.active_layer_id.clone().unwrap();
+    assert!(
+        flood_fill_document(
+            &mut d_bucket,
+            &FloodFillParams {
+                x: 42,
+                y: 64,
+                color: "#dd5522".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferAll,
+                boundary_layer_id: Some("line-group".to_string()),
+                layer_id: Some(target.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_bucket, &target, 80, 64), [0xdd, 0x55, 0x22, 255]);
+    assert_eq!(read_pixel(&d_bucket, &target, 10, 10)[3], 0);
+
+    // 3. Enclose & Fill with boundary_layer_id = folder
+    let mut d_enc = build();
+    let target_e = d_enc.active_layer_id.clone().unwrap();
+    assert!(
+        enclose_and_fill_document_with_boundary(
+            &mut d_enc,
+            &EncloseFillParams {
+                points: vec![[18.0, 18.0], [110.0, 18.0], [110.0, 110.0], [18.0, 110.0]],
+                color: "#dd5522".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferAll,
+                enclose_target: EncloseTarget::AllEnclosed,
+                layer_id: Some(target_e.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            Some("line-group"),
+            &[],
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_enc, &target_e, 80, 64), [0xdd, 0x55, 0x22, 255]);
+    assert_eq!(read_pixel(&d_enc, &target_e, 10, 10)[3], 0);
+
+    // 4. Paint Unfilled (brushRadius) with boundary_layer_id = folder
+    let mut d_pu = build();
+    let target_p = d_pu.active_layer_id.clone().unwrap();
+    assert!(
+        paint_unfilled_document_with_boundary(
+            &mut d_pu,
+            &PaintUnfilledParams {
+                points: vec![[42.0, 46.0], [84.0, 84.0]],
+                brush_radius: 10.0,
+                color: "#dd5522".to_string(),
+                tolerance: 10,
+                close_gap: 0,
+                area_scale: 0,
+                anti_alias: false,
+                opacity: 1.0,
+                refer_mode: FillReferMode::ReferAll,
+                layer_id: Some(target_p.clone()),
+                hidden_layer_ids: Vec::new(),
+            },
+            Some("line-group"),
+            &[],
+            None,
+        )
+        .unwrap()
+        .modified
+    );
+    assert_eq!(read_pixel(&d_pu, &target_p, 80, 64), [0xdd, 0x55, 0x22, 255]);
+    assert_eq!(read_pixel(&d_pu, &target_p, 10, 10)[3], 0);
+}

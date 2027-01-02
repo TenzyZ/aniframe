@@ -341,6 +341,3 @@ const rulerSet: McpTool = {
 };
 
 export const canvasSetupTools: McpTool[] = [canvasResize, canvasSetup, rulerSet];
-
-export const canvasSetupGuide =
-  'CANVAS SETUP: canvas_resize changes the size or crops, canvas_setup the paper, texture and grid, ruler_set the perspective and symmetry rulers. The rulers guide the artist\'s hand, not your strokes: build perspective from the vanishing points ruler_set returns (lines towards them), and pass mirror to draw_strokes to draw both halves of something symmetrical at once.';

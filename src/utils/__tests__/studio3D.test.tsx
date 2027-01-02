@@ -11,8 +11,10 @@ import {
   parseStudio3DSceneBundle,
   sanitizeLightingState,
   sanitizeSceneItem,
+  STUDIO_3D_CAMERA_PRESETS,
   STUDIO_3D_LIGHTING_PRESETS,
   STUDIO_3D_MATERIAL_PRESETS,
+  sanitizeMaterialState,
   studioLightCartesianToSpherical,
   studioLightSphericalToCartesian,
 } from '../studio3DTypes';
@@ -28,6 +30,8 @@ import {
   createStudio3DPostMaterial,
   createStudio3DSurfaceMaterial,
   createStudio3DSurfaceUniforms,
+  evaluateStudio3DCelOutput,
+  quantizeCelBands,
   syncStudio3DSurfaceMaterial,
 } from '../studio3DShaders';
 import {
@@ -1868,6 +1872,107 @@ describe('3D Reference & Lighting Studio', () => {
         (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
           prevAct;
       }
+    });
+  });
+
+  describe('3D cel shadows, exact colours and level camera presets', () => {
+    it('keeps Front, Left, Right and Back camera presets level at 0 degrees', () => {
+      for (const id of ['front', 'left', 'right', 'back'] as const) {
+        const preset = STUDIO_3D_CAMERA_PRESETS.find((p) => p.id === id);
+        expect(preset, `Missing preset ${id}`).toBeDefined();
+        expect(preset!.elevationDeg).toBe(0);
+      }
+    });
+
+    it('preserves celSoftness = 0 and exactColors in sanitization and shader uniforms', () => {
+      const sanitized = sanitizeMaterialState({
+        celEnabled: true,
+        celSteps: 2,
+        celSoftness: 0,
+        celShadowColor: '#3a4b6c',
+        exactColors: true,
+      });
+      expect(sanitized.celSoftness).toBe(0);
+      expect(sanitized.celShadowColor).toBe('#3a4b6c');
+      expect(sanitized.exactColors).toBe(true);
+
+      const uniforms = createStudio3DSurfaceUniforms();
+      const mat = createStudio3DSurfaceMaterial(uniforms);
+      syncStudio3DSurfaceMaterial(mat, uniforms, sanitized, createDefaultLighting('studio-three-point'));
+      expect(uniforms.uCelSoftness.value).toBe(0);
+      expect((uniforms as unknown as { uExactColors?: { value: number } }).uExactColors?.value).toBe(1);
+    });
+
+    it('quantizes cel bands with a hard edge at softness 0 and never divides by zero', () => {
+      expect(quantizeCelBands(0, 2, 0)).toBe(0);
+      expect(quantizeCelBands(0.2499, 2, 0)).toBe(0);
+      expect(quantizeCelBands(0.25, 2, 0)).toBe(1);
+      expect(quantizeCelBands(1, 2, 0)).toBe(1);
+      for (const steps of [2, 3, 4, 5]) {
+        for (let i = 0; i <= 20; i++) {
+          const val = quantizeCelBands(i / 20, steps, 0);
+          expect(Number.isFinite(val)).toBe(true);
+          expect(val).toBeGreaterThanOrEqual(0);
+          expect(val).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+
+    it('outputs exactly the two chosen hex colours when exactColors is on with 2 bands, softness 0 and rim off', () => {
+      const baseHex = '#e6c29f';
+      const shadowHex = '#4d5c7a';
+      const seen = new Set<string>();
+      for (let i = 0; i <= 40; i++) {
+        const s = i / 20;
+        const [r, g, b] = evaluateStudio3DCelOutput({
+          baseColorHex: baseHex,
+          celShadowColorHex: shadowHex,
+          // Strongly warm-tinted direct light and non-neutral post grading must not shift exact colours.
+          directDiffuseLinear: [s * 1.4, s * 0.85, s * 0.25],
+          celSteps: 2,
+          celSoftness: 0,
+          exactColors: true,
+          rimIntensity: 0,
+          exposure: 1.35,
+          contrast: 1.18,
+          saturation: 1.25,
+        });
+        seen.add(`#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`);
+      }
+      expect(seen).toEqual(new Set([baseHex, shadowHex]));
+
+      // With exactColors off, light tint, shadow mix and post grading remain active.
+      const nonExact = evaluateStudio3DCelOutput({
+        baseColorHex: baseHex,
+        celShadowColorHex: shadowHex,
+        directDiffuseLinear: [1.4, 0.85, 0.25],
+        celSteps: 2,
+        celSoftness: 0,
+        exactColors: false,
+        rimIntensity: 0,
+        exposure: 1.0,
+        contrast: 1.08,
+        saturation: 1.0,
+      });
+      const nonExactHex = `#${nonExact.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+      expect(nonExactHex).not.toBe(baseHex);
+    });
+
+    it('guards softness 0 with step() and wires uExactColors in both surface and post shaders', () => {
+      const uniforms = createStudio3DSurfaceUniforms();
+      const mat = createStudio3DSurfaceMaterial(uniforms);
+      const mockShader = {
+        uniforms: {} as Record<string, unknown>,
+        vertexShader: '#include <common>\n#include <defaultnormal_vertex>',
+        fragmentShader: '#include <common>\n#include <opaque_fragment>',
+      };
+      mat.onBeforeCompile(mockShader as never, {} as never);
+      expect(mockShader.fragmentShader).toContain('uExactColors');
+      expect(mockShader.fragmentShader).toContain('step( threshold, n )');
+
+      const post = createStudio3DPostMaterial();
+      expect((post.uniforms as unknown as { uExactColors?: { value: number } }).uExactColors).toBeDefined();
+      expect(post.material.fragmentShader).toContain('uExactColors');
     });
   });
 });

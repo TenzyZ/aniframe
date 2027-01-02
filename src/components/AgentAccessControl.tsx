@@ -26,38 +26,59 @@ export interface AgentAccessPanelProps {
   onAllowFileAccess?: () => void;
   /** Lets agents see and use the pictures in the References panel, or stops that. */
   onShareReferences?: (allowed: boolean) => void;
+  /** Lets agents place or copy pictures directly into the drawing, or keeps them drawing by hand. */
+  onAllowPictures?: (allowed: boolean) => void;
+  /** Turns "Follow agent" on or off. */
+  onFollow?: (on: boolean) => void;
+  /** Ends the pause after the artist moved the view or drew. */
+  onFollowAgain?: () => void;
+  /** Turns "Show strokes as they are drawn" on or off. */
+  onLive?: (on: boolean) => void;
+  panelRef?: React.RefObject<HTMLDivElement | null>;
   onClose: () => void;
 }
 
 function CopyField({ label, value, secret }: { label: string; value: string; secret?: boolean }) {
   const { t } = useI18n();
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
   const shown = secret && !revealed ? '•'.repeat(Math.min(24, value.length)) : value;
   const copy = () => {
-    void navigator.clipboard
-      ?.writeText(value)
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const write = navigator.clipboard?.writeText(value);
+    if (!write) {
+      setCopyState('failed');
+      return;
+    }
+    void write
       .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        setCopyState('copied');
+        timerRef.current = setTimeout(() => setCopyState('idle'), 1500);
       })
-      .catch(() => {});
+      .catch(() => {
+        setCopyState('failed');
+      });
   };
   return (
     <div className="flex flex-col gap-0.5">
-      <span className="text-[10px] text-ui-muted">{label}</span>
+      <span className="text-[11px] text-ui-muted">{label}</span>
       <div className="flex items-center gap-1">
         <code
           data-testid={secret ? 'agent-access-token' : 'agent-access-url'}
-          className="flex-1 min-w-0 truncate rounded-ui-xs bg-ui-control px-1.5 py-1 font-ui-mono text-[10.5px] select-all"
+          className="flex-1 min-w-0 truncate rounded-ui-xs bg-ui-control px-1.5 py-1 font-ui-mono text-[11px] select-all"
         >
           {shown}
         </code>
         {secret && (
           <button
             type="button"
+            aria-pressed={revealed}
             onClick={() => setRevealed((v) => !v)}
-            className="h-6 px-1.5 rounded-ui-xs text-[10.5px] text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
+            className="min-h-6 px-2 rounded-ui-xs text-[11px] text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
           >
             {revealed ? t('Hide') : t('Show')}
           </button>
@@ -65,11 +86,14 @@ function CopyField({ label, value, secret }: { label: string; value: string; sec
         <button
           type="button"
           onClick={copy}
-          className="h-6 px-1.5 rounded-ui-xs text-[10.5px] text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
+          className="min-h-6 px-2 rounded-ui-xs text-[11px] text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
         >
-          {copied ? t('Copied') : t('Copy')}
+          {copyState === 'copied' ? t('Copied') : t('Copy')}
         </button>
       </div>
+      <span role="status" className={copyState === 'failed' ? 'text-[11px] text-ui-warning' : 'sr-only'}>
+        {copyState === 'failed' ? t('Could not copy') : copyState === 'copied' ? t('Copied') : null}
+      </span>
     </div>
   );
 }
@@ -87,14 +111,14 @@ function HttpSetup({ url, token }: { url: string; token: string }) {
     }
   };
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1.5">
       <p className="text-ui-muted">{t('This setup includes your token. Use it in private MCP settings, not in chat or as a terminal command.')}</p>
       <p className="text-ui-warning">{t('It is temporary: it stops working when access ends. For a permanent setup, stop this access and turn on "Keep agents connected".')}</p>
       <button type="button" onClick={copy}
-        className="min-h-7 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover cursor-pointer">
+        className="min-h-7 py-1 px-2.5 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover cursor-pointer">
         {t('Copy HTTP setup')}
       </button>
-      <span role="status" className="text-ui-muted">{feedback}</span>
+      <span role="status" className={feedback ? 'text-ui-muted' : 'sr-only'}>{feedback}</span>
     </div>
   );
 }
@@ -162,7 +186,7 @@ export function AiAppList({ apps, connecting, failed, connected, onConnect }: Ai
           </li>
         ))}
       </ul>
-      <p role="status" className="text-ui-muted">
+      <p role="status" className={done ? 'text-ui-muted' : 'sr-only'}>
         {done ? t('Start a new chat in {app} to use it.', { app: done.name }) : null}
       </p>
     </div>
@@ -173,15 +197,19 @@ export function AiAppList({ apps, connecting, failed, connected, onConnect }: Ai
 function AiApps() {
   const { t } = useI18n();
   const [apps, setApps] = useState<McpClientStatus[]>([]);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<McpClientId | null>(null);
   const [failed, setFailed] = useState<AiAppListProps['failed']>(null);
   const [connected, setConnected] = useState<McpClientId | null>(null);
 
-  const load = useCallback(
-    () => mcpClientsStatus().then(setApps, (e: unknown) => setLoadError(errorText(e))),
-    [],
-  );
+  const load = useCallback(() => {
+    setLoading(true);
+    setLoadError(null);
+    return mcpClientsStatus()
+      .then(setApps, (e: unknown) => setLoadError(errorText(e)))
+      .finally(() => setLoading(false));
+  }, []);
   useEffect(() => {
     void load();
   }, [load]);
@@ -203,11 +231,27 @@ function AiApps() {
     }
   };
 
+  if (loading && apps.length === 0) {
+    return (
+      <p role="status" className="border-t border-ui-subtle pt-2 text-ui-muted">
+        {t('Checking installed AI apps...')}
+      </p>
+    );
+  }
   if (loadError) {
     return (
-      <p role="alert" className="text-ui-warning break-words">
-        {t('Could not check your AI apps: {error}', { error: loadError })}
-      </p>
+      <div className="flex flex-col gap-1.5 border-t border-ui-subtle pt-2">
+        <p role="alert" className="text-ui-warning break-words">
+          {t('Could not check your AI apps: {error}', { error: loadError })}
+        </p>
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="self-start min-h-6 px-2 rounded-ui-xs border border-ui-default text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
+        >
+          {t('Retry')}
+        </button>
+      </div>
     );
   }
   return (
@@ -235,11 +279,11 @@ function LinkSetup({ command }: { command: { command: string; args: string[] } }
     }
   };
   const buttonClass =
-    'min-h-7 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover cursor-pointer';
+    'min-h-7 py-1 px-2.5 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover cursor-pointer';
   return (
     <details className="border-t border-ui-subtle pt-2">
-      <summary className="cursor-pointer font-medium">{t('Set up another app by hand')}</summary>
-      <div className="flex flex-col gap-1 pt-1">
+      <summary className="cursor-pointer font-medium min-h-6 flex items-center">{t('Set up another app by hand')}</summary>
+      <div className="flex flex-col gap-1.5 pt-1.5">
         <p className="text-ui-muted">
           {t('For Devin, Claude Code or Codex, paste the copied line in a terminal. For other apps, add the copied text to their MCP settings.')}
         </p>
@@ -247,8 +291,8 @@ function LinkSetup({ command }: { command: { command: string; args: string[] } }
         <button type="button" className={buttonClass} onClick={() => void copy(setups.claude)}>{t('Copy for Claude Code')}</button>
         <button type="button" className={buttonClass} onClick={() => void copy(setups.codex)}>{t('Copy for Codex')}</button>
         <button type="button" className={buttonClass} onClick={() => void copy(setups.json)}>{t('Copy MCP settings')}</button>
-        <span role="status" className="text-ui-muted">{feedback}</span>
-        <code data-testid="agent-link-command" className="block break-all rounded-ui-xs bg-ui-control px-1.5 py-1 font-ui-mono text-[10.5px] select-all">
+        <span role="status" className={feedback ? 'text-ui-muted' : 'sr-only'}>{feedback}</span>
+        <code data-testid="agent-link-command" className="block break-all rounded-ui-xs bg-ui-control px-1.5 py-1 font-ui-mono text-[11px] select-all">
           {`"${command.command}" ${command.args.join(' ')}`}
         </code>
       </div>
@@ -259,19 +303,27 @@ function LinkSetup({ command }: { command: { command: string; args: string[] } }
 function AgentActivity({ activity }: { activity: McpSessionState['activity'] }) {
   const { t } = useI18n();
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-[10px] text-ui-muted">{t('Agent activity')}</span>
-      <ol data-testid="agent-access-activity" className="max-h-36 overflow-y-auto flex flex-col gap-0.5">
-        {activity.length === 0 && <li className="text-ui-muted">{t('No calls yet.')}</li>}
+    <div className="flex flex-col gap-1 border-t border-ui-subtle pt-2">
+      <span className="text-[11px] font-medium text-ui-secondary">
+        {t('Agent activity')}
+        {activity.length > 0 ? ` (${activity.length})` : ''}
+      </span>
+      <ol data-testid="agent-access-activity" className="max-h-36 overflow-y-auto flex flex-col gap-1">
+        {activity.length === 0 && <li className="text-[11px] text-ui-muted">{t('No calls yet.')}</li>}
         {activity.map((a) => (
-          <li key={a.id} className="flex items-baseline gap-1.5" title={a.message}>
-            <span className="font-ui-mono text-[10px] text-ui-muted tabular-nums">
-              {new Date(a.at).toLocaleTimeString()}
-            </span>
-            <span className="font-ui-mono text-[10.5px]">{a.tool}</span>
-            <span className={a.ok ? 'text-ui-muted' : 'text-ui-warning'}>
-              {a.ok ? t('Done') : t('Refused')}
-            </span>
+          <li key={a.id} className="flex flex-col gap-0.5" title={a.message}>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className="shrink-0 font-ui-mono text-[11px] text-ui-muted tabular-nums">
+                {new Date(a.at).toLocaleTimeString()}
+              </span>
+              <span className="flex-1 min-w-0 truncate font-ui-mono text-[11px]">{a.tool}</span>
+              <span className={`shrink-0 text-[11px] ${a.ok ? 'text-ui-muted' : 'text-ui-warning font-medium'}`}>
+                {a.ok ? t('Done') : t('Refused')}
+              </span>
+            </div>
+            {!a.ok && a.message && (
+              <p className="text-[11px] text-ui-warning break-words">{a.message}</p>
+            )}
           </li>
         ))}
       </ol>
@@ -280,16 +332,23 @@ function AgentActivity({ activity }: { activity: McpSessionState['activity'] }) 
 }
 
 export function AgentAccessPanel({
-  state, activeDocName, onStart, onStartNew, onStop, onKeepConnected, onAllowFileAccess, onShareReferences, onClose,
+  state, activeDocName, onStart, onStartNew, onStop, onKeepConnected, onAllowFileAccess, onShareReferences, onAllowPictures, onFollow, onFollowAgain, onLive, panelRef, onClose,
 }: AgentAccessPanelProps) {
   const { t } = useI18n();
   const isOn = state.status === 'on';
   const isStarting = state.status === 'starting';
   const isGranted = isOn && !state.link;
   const docName = state.docName ?? activeDocName ?? '';
+  const followPaused = state.follow === true && state.followPaused === true;
+  const primaryButtonClass =
+    'min-h-7 py-1 px-2.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast font-medium cursor-pointer disabled:opacity-50 disabled:cursor-wait';
+  const secondaryButtonClass =
+    'min-h-7 py-1 px-2.5 rounded-ui-sm border border-ui-default hover:bg-ui-control-hover font-medium cursor-pointer disabled:opacity-50 disabled:cursor-wait';
 
   return (
     <div
+      ref={panelRef}
+      tabIndex={-1}
       role="dialog"
       aria-label={t('Agent access')}
       data-testid="agent-access-panel"
@@ -301,14 +360,94 @@ export function AgentAccessPanel({
           type="button"
           onClick={onClose}
           aria-label={t('Close')}
-          className="h-5 px-1 rounded-ui-xs text-ui-muted hover:text-ui-primary cursor-pointer"
+          className="w-6 h-6 flex items-center justify-center rounded-ui-xs text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
         >
           ×
         </button>
       </div>
 
-      {!isGranted && (
+      {state.error && (
+        <p role="alert" className="text-ui-warning break-words">
+          {t('Could not start agent access: {error}', { error: state.error })}
+        </p>
+      )}
+
+      {isStarting && state.link && (
+        <p role="status" className="text-ui-muted">
+          {t('Starting...')}
+        </p>
+      )}
+
+      {isOn && state.link && (
+        <p data-testid="agent-access-status" className="break-words">
+          <span className="inline-block size-2 rounded-full bg-ui-accent mr-1.5 align-middle" aria-hidden />
+          {state.docId
+            ? t('Agents can work in "{name}".', { name: docName })
+            : t('Ready. An agent can open a new canvas.')}
+        </p>
+      )}
+
+      {isGranted && state.url && state.token && (
+        <p data-testid="agent-access-status" className="break-words">
+          <span className="inline-block size-2 rounded-full bg-ui-accent mr-1.5 align-middle" aria-hidden />
+          {state.pendingCanvas ? t('Waiting for the agent to create a canvas.') : t('Agent access is on for "{name}".', { name: docName })}
+        </p>
+      )}
+
+      {isOn && (
         <div className="flex flex-col gap-1">
+          <ToggleSwitch
+            checked={state.live !== false}
+            disabled={!onLive}
+            onChange={(on) => onLive?.(on)}
+            label={t('Show strokes as they are drawn')}
+            data-testid="agent-live-strokes"
+          />
+          <p className="text-ui-muted">
+            {t('The ink appears under the agent\'s pointer. Your pen, a canvas move or Esc stops it, and nothing is drawn.')}
+          </p>
+        </div>
+      )}
+
+      {isOn && (
+        <div className="flex flex-col gap-1">
+          <ToggleSwitch
+            checked={state.follow === true}
+            disabled={!onFollow}
+            onChange={(on) => onFollow?.(on)}
+            label={t('Follow agent')}
+            data-testid="agent-follow"
+          />
+          <p className="text-ui-muted">
+            {t('The screen moves in to the part an agent draws, then back out. It stops when you move the canvas or draw.')}
+          </p>
+          <div className={followPaused ? 'flex items-center justify-between gap-2' : 'sr-only'}>
+            <p role="status" className="text-ui-warning">
+              {followPaused ? t('Paused because you moved the canvas or drew.') : null}
+            </p>
+            {followPaused && (
+              <button
+                type="button"
+                data-testid="agent-follow-again"
+                onClick={onFollowAgain}
+                className="shrink-0 min-h-7 py-1 px-2.5 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover font-medium cursor-pointer"
+              >
+                {t('Follow again')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!isOn && !state.link && state.lastEnded === 'tab-changed' && (
+        <p role="status" className="text-ui-muted">{t('Agent access ended because you switched tabs.')}</p>
+      )}
+      {!isOn && !state.link && state.lastEnded === 'document-closed' && (
+        <p role="status" className="text-ui-muted">{t('Agent access ended because the document was closed.')}</p>
+      )}
+
+      {!isGranted && (
+        <div className="flex flex-col gap-1.5">
           <ToggleSwitch
             checked={state.link}
             disabled={isStarting || !onKeepConnected}
@@ -322,115 +461,111 @@ export function AgentAccessPanel({
           {state.link && state.fileAccess === false ? (
             <>
               <p className="text-ui-warning">
-                {t('Agents can see and draw, but cannot reach files. Allow it to let them open recent projects, add pictures from this computer and save copies to Documents/Aniframe.')}
+                {t('Agents can see and draw, but cannot reach files. Allow it to let them open recent projects, look at pictures on this computer and save copies to Documents/Aniframe.')}
               </p>
               <button type="button" data-testid="agent-allow-files" onClick={onAllowFileAccess}
-                className="min-h-7 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover font-medium cursor-pointer">
+                className="min-h-7 py-1 px-2.5 rounded-ui-sm border border-ui-accent-border text-ui-accent hover:bg-ui-control-hover font-medium cursor-pointer">
                 {t('Allow file access')}
               </button>
             </>
           ) : (
             <p className="text-ui-muted">
-              {t('Agents can see and draw in the tab you have open, open new canvases and recent projects, add pictures from this computer and save copies to Documents/Aniframe, until you turn this off.')}
+              {t('Agents can see and draw in the tab you have open, open new canvases and recent projects, look at pictures on this computer and save copies to Documents/Aniframe, until you turn this off.')}
             </p>
           )}
         </div>
       )}
 
-      <div className="flex flex-col gap-1">
-        <ToggleSwitch
-          checked={state.references === true}
-          disabled={!onShareReferences}
-          onChange={(allowed) => onShareReferences?.(allowed)}
-          label={t('Share References with agents')}
-          data-testid="agent-share-references"
-        />
-        <p className="text-ui-muted">
-          {t('Agents can then see the pictures in your References panel, and those pictures are sent to the AI app provider.')}
-        </p>
-      </div>
-
       {isOn && state.link && (
         <>
-          <p data-testid="agent-access-status" className="break-words">
-            <span className="inline-block size-2 rounded-full bg-ui-accent mr-1.5 align-middle" aria-hidden />
-            {state.docId
-              ? t('Agents can work in "{name}".', { name: docName })
-              : t('Ready. An agent can open a new canvas.')}
-          </p>
           <p className="text-ui-muted">{t('The app can send previews of your drawing to its AI provider. Only connect apps you trust.')}</p>
           <AiApps />
           {state.linkCommand && <LinkSetup command={state.linkCommand} />}
-          <AgentActivity activity={state.activity} />
         </>
       )}
 
       {!isOn && !state.link && (
-        <>
-          <span className="font-medium border-t border-ui-subtle pt-2">{t('Or allow access once')}</span>
-          {state.lastEnded === 'tab-changed' && (
-            <p className="text-ui-muted">{t('Agent access ended because you switched tabs.')}</p>
-          )}
-          {state.lastEnded === 'document-closed' && (
-            <p className="text-ui-muted">{t('Agent access ended because the document was closed.')}</p>
-          )}
-          {state.error && (
-            <p role="alert" className="text-ui-warning">
-              {t('Could not start agent access: {error}', { error: state.error })}
-            </p>
-          )}
-          <p>{t('Let an AI app create a blank drawing or animation from your prompt. Other tabs stay private.')}</p>
+        <div className="flex flex-col gap-2 border-t border-ui-subtle pt-2">
+          <span className="font-medium">{t('Or allow access once')}</span>
           <p className="text-ui-muted">{t('The app can send previews of your drawing to its AI provider. Only connect apps you trust.')}</p>
           <p className="text-ui-muted">{t('Access ends when you stop it, switch tabs or close the canvas.')}</p>
-          <button
-            type="button"
-            data-testid="agent-access-new"
-            disabled={isStarting || !onStartNew}
-            onClick={onStartNew}
-            className="h-7 rounded-ui-sm bg-ui-accent text-ui-on-accent font-medium cursor-pointer disabled:opacity-60"
-          >
-            {isStarting && state.pendingCanvas ? t('Starting...') : t('Allow one new canvas')}
-          </button>
           {activeDocName && (
-            <>
-              <p className="border-t border-ui-subtle pt-2 break-words">{t('Let an AI app on this computer see and draw on "{name}".', { name: activeDocName })}</p>
+            <div className="flex flex-col gap-1.5">
+              <p className="break-words">{t('Let an AI app on this computer see and draw on "{name}".', { name: activeDocName })}</p>
               <button
                 type="button"
                 data-testid="agent-access-start"
                 disabled={isStarting}
                 onClick={onStart}
-                className="h-7 rounded-ui-sm border border-ui-subtle hover:bg-ui-control-hover font-medium cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                className={primaryButtonClass}
               >
                 {isStarting && !state.pendingCanvas ? t('Starting...') : t('Allow access to this document')}
               </button>
-            </>
+            </div>
           )}
-        </>
+          <div className={`flex flex-col gap-1.5 ${activeDocName ? 'border-t border-ui-subtle pt-2' : ''}`}>
+            <p>{t('Let an AI app create a blank drawing or animation from your prompt. Other tabs stay private.')}</p>
+            <button
+              type="button"
+              data-testid="agent-access-new"
+              disabled={isStarting || !onStartNew}
+              onClick={onStartNew}
+              className={activeDocName ? secondaryButtonClass : primaryButtonClass}
+            >
+              {isStarting && state.pendingCanvas ? t('Starting...') : t('Allow one new canvas')}
+            </button>
+          </div>
+        </div>
       )}
 
       {isGranted && state.url && state.token && (
-        <>
-          <p data-testid="agent-access-status">
-            <span className="inline-block size-2 rounded-full bg-ui-accent mr-1.5 align-middle" aria-hidden />
-            {state.pendingCanvas ? t('Waiting for the agent to create a canvas.') : t('Agent access is on for "{name}".', { name: docName })}
-          </p>
+        <div className="flex flex-col gap-2">
           <HttpSetup url={state.url} token={state.token} />
           <CopyField label={t('Server address')} value={state.url} />
           <CopyField label={t('Access token (send as a Bearer header)')} value={state.token} secret />
-          <p className="text-[10.5px] text-ui-muted">
+          <p className="text-[11px] text-ui-muted">
             {t('Keep the token private. A new one is made every time you allow access.')}
           </p>
-          <AgentActivity activity={state.activity} />
           <button
             type="button"
             data-testid="agent-access-stop"
             onClick={onStop}
-            className="h-7 rounded-ui-sm border border-ui-subtle hover:bg-ui-control-hover font-medium cursor-pointer"
+            className={secondaryButtonClass}
           >
             {t('Stop agent access')}
           </button>
-        </>
+        </div>
       )}
+
+      <div className="flex flex-col gap-2 border-t border-ui-subtle pt-2">
+        <span className="text-[11px] font-medium text-ui-secondary">{t('Permissions')}</span>
+        <div className="flex flex-col gap-1">
+          <ToggleSwitch
+            checked={state.references === true}
+            disabled={!onShareReferences}
+            onChange={(allowed) => onShareReferences?.(allowed)}
+            label={t('Share References with agents')}
+            data-testid="agent-share-references"
+          />
+          <p className="text-ui-muted">
+            {t('Agents can then see the pictures in your References panel, and those pictures are sent to the AI app provider.')}
+          </p>
+        </div>
+        <div className="flex flex-col gap-1">
+          <ToggleSwitch
+            checked={state.pictures === true}
+            disabled={!onAllowPictures}
+            onChange={(allowed) => onAllowPictures?.(allowed)}
+            label={t('Let agents copy pictures into the drawing')}
+            data-testid="agent-allow-pictures"
+          />
+          <p className="text-ui-muted">
+            {t('Off: agents look at a picture and draw it themselves. On: they may also place or copy it.')}
+          </p>
+        </div>
+      </div>
+
+      {isOn && <AgentActivity activity={state.activity} />}
     </div>
   );
 }
@@ -443,14 +578,25 @@ export function AgentAccessControl() {
   const activeDocId = useDocumentStore((s) => s.activeDocumentId);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const closeAndReturnFocus = useCallback(() => {
+    setOpen(false);
+    buttonRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    panelRef.current?.focus();
     const onDown = (e: PointerEvent) => {
       if (rootRef.current && e.target instanceof Node && !rootRef.current.contains(e.target)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeAndReturnFocus();
+      }
     };
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey);
@@ -458,7 +604,7 @@ export function AgentAccessControl() {
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, closeAndReturnFocus]);
 
   const onStart = useCallback(() => {
     if (activeDocId && activeDocName) void mcpSession.start(activeDocId, activeDocName);
@@ -484,6 +630,7 @@ export function AgentAccessControl() {
   return (
     <div ref={rootRef} className="relative">
       <button
+        ref={buttonRef}
         type="button"
         data-testid="agent-access-button"
         onClick={() => setOpen((v) => !v)}
@@ -491,13 +638,13 @@ export function AgentAccessControl() {
         aria-expanded={open}
         aria-label={t('Agent access')}
         title={isOn ? t('Agent access is on') : t('Agent access')}
-        className={`h-6 px-1.5 rounded-ui-sm flex items-center gap-1 text-[11px] transition-colors cursor-pointer ${
+        className={`min-w-6 h-6 px-1.5 rounded-ui-sm flex items-center justify-center gap-1 text-[11px] transition-colors cursor-pointer ${
           isOn
             ? 'bg-ui-control-active text-ui-accent border border-ui-accent-border'
             : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
         }`}
       >
-        <Bot className="w-3.5 h-3.5" />
+        <Bot className="w-3.5 h-3.5" aria-hidden="true" />
         {isOn && <span className="size-1.5 rounded-full bg-ui-accent" aria-hidden />}
       </button>
       {open && (
@@ -511,7 +658,12 @@ export function AgentAccessControl() {
             onKeepConnected={onKeepConnected}
             onAllowFileAccess={() => void mcpSession.allowFileAccess()}
             onShareReferences={(allowed) => mcpSession.setReferencesAllowed(allowed)}
-            onClose={() => setOpen(false)}
+            onAllowPictures={(allowed) => mcpSession.setPicturesAllowed(allowed)}
+            onFollow={(on) => mcpSession.setFollow(on)}
+            onFollowAgain={() => mcpSession.resumeFollow()}
+            onLive={(on) => mcpSession.setLive(on)}
+            panelRef={panelRef}
+            onClose={closeAndReturnFocus}
           />
         </div>
       )}

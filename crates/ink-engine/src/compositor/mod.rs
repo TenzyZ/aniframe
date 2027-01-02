@@ -19,6 +19,8 @@
 pub mod frame_geometry;
 pub mod layer_tree;
 pub mod lut;
+#[cfg(test)]
+mod pixel_view_tests;
 pub mod renderer;
 pub mod shaders;
 pub mod stack_cache;
@@ -115,6 +117,20 @@ fn default_render_scale() -> f32 {
     1.0
 }
 
+/// How the screen samples artwork when zoomed in. 1-bit and screentone layers keep their own
+/// rule; exports and thumbnails ignore it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelFilter {
+    /// Nearest from 400% up, smooth below.
+    #[default]
+    Auto,
+    /// Nearest from 100% up.
+    Sharp,
+    /// Never nearest because of the zoom.
+    Smooth,
+}
+
 /// Complete viewport display configuration pushed from the frontend UI to `ink-engine`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +162,12 @@ pub struct CompositorDisplayConfig {
     /// marching ants, brush cursor, and pointer hit-testing at crisp 1:1 physical pixels.
     #[serde(default = "default_render_scale")]
     pub render_scale: f32,
+    #[serde(default)]
+    pub pixel_filter: PixelFilter,
+    /// Solid colour behind the artwork in place of paper or checkerboard, on screen only: used
+    /// to spot holes in paint. The frontend hides the paper layers through the overrides.
+    #[serde(default)]
+    pub backing_color: Option<[f32; 4]>,
 }
 
 impl Default for CompositorDisplayConfig {
@@ -161,6 +183,8 @@ impl Default for CompositorDisplayConfig {
             auto_create_cel_for_frame: None,
             layer_stack_caching: true,
             render_scale: default_render_scale(),
+            pixel_filter: PixelFilter::Auto,
+            backing_color: None,
         }
     }
 }

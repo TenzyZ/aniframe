@@ -22,6 +22,11 @@ const MAX_SVG_BYTES: u64 = 8 * 1024 * 1024;
 /// The same for every refusal, so it says nothing about which files exist.
 const UNREADABLE_IMAGE: &str = "Aniframe cannot read a picture there. Give the full path of a PNG, \
     JPEG, WebP, BMP or GIF file up to 32 MB or an SVG up to 8 MB on this computer.";
+const MAX_VIDEO_BYTES: u64 = 256 * 1024 * 1024;
+/// One message for a missing file and a file that is not a video, so it reveals neither.
+const UNREADABLE_VIDEO: &str = "Aniframe cannot read a video there. Give the full path of an MP4, \
+    WebM or MOV file on this computer.";
+const VIDEO_TOO_LARGE: &str = "That video is over 256 MB. Use a shorter or smaller copy.";
 const NO_SUCH_PROJECT: &str = "There is no project with that name in the Aniframe folder.";
 
 #[derive(serde::Serialize)]
@@ -275,6 +280,60 @@ fn read_image(raw: &str) -> Option<Vec<u8>> {
         .ok()?;
     let recognised = if svg { has_svg_signature(&bytes) } else { has_image_signature(&bytes) };
     (bytes.len() as u64 <= limit && recognised).then_some(bytes)
+}
+
+/// MP4 and MOV start with a box named at byte 4; QuickTime may leave the `ftyp` box out.
+fn has_video_signature(bytes: &[u8], ext: &str) -> bool {
+    let first_box = bytes.get(4..8);
+    match ext {
+        "webm" => bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        "mp4" => first_box == Some(b"ftyp".as_slice()),
+        "mov" => first_box.is_some_and(|name| [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"].iter().any(|b| name == *b)),
+        _ => false,
+    }
+}
+
+fn read_video(raw: &str) -> Result<Vec<u8>, &'static str> {
+    let found = || -> Option<(fs::File, String, u64)> {
+        if !is_local_path(raw) {
+            return None;
+        }
+        let path = Path::new(raw);
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let meta = path.symlink_metadata().ok()?;
+        if !matches!(ext.as_str(), "mp4" | "webm" | "mov") || !meta.is_file() || meta.file_type().is_symlink() {
+            return None;
+        }
+        let canonical = fs::canonicalize(path).ok()?;
+        is_on_local_drive(&canonical).then(|| Some((fs::File::open(&canonical).ok()?, ext, meta.len())))?
+    };
+    let (mut file, ext, size) = found().ok_or(UNREADABLE_VIDEO)?;
+    let mut bytes = Vec::new();
+    (&mut file).take(12).read_to_end(&mut bytes).map_err(|_| UNREADABLE_VIDEO)?;
+    if !has_video_signature(&bytes, &ext) {
+        return Err(UNREADABLE_VIDEO);
+    }
+    if size > MAX_VIDEO_BYTES {
+        return Err(VIDEO_TOO_LARGE);
+    }
+    bytes.reserve(size as usize);
+    // Limited again, in case the file grew since its size was read.
+    file.take(MAX_VIDEO_BYTES + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE_VIDEO)?;
+    if bytes.len() as u64 > MAX_VIDEO_BYTES {
+        return Err(VIDEO_TOO_LARGE);
+    }
+    Ok(bytes)
+}
+
+/// The footage for the Video Reference panel: an agent's `video_pin`, or a file the artist dropped.
+#[tauri::command]
+pub(crate) async fn agent_read_video(window: tauri::WebviewWindow, path: String) -> Result<tauri::ipc::Response, String> {
+    require_main(&window)?;
+    tokio::task::spawn_blocking(move || read_video(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+        .map_err(str::to_string)
 }
 
 #[tauri::command]
@@ -600,6 +659,35 @@ mod tests {
         big.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         drop(big);
         assert_eq!(read_image(&at("big.png")), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_only_local_videos_recognised_by_their_content_up_to_the_limit() {
+        let root = temp_root("video");
+        let at = |name: &str| file_open::normalize_display_path(&root.join(name));
+        let mp4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0rest";
+        let webm: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let old_mov: &[u8] = b"\0\0\0\x08moov\0\0\0\0";
+        for (name, data) in [("a.mp4", mp4), ("b.WEBM", webm), ("c.mov", old_mov), ("d.mov", mp4)] {
+            fs::write(root.join(name), data).unwrap();
+            assert_eq!(read_video(&at(name)).as_deref(), Ok(data), "{name}");
+        }
+        fs::write(root.join("secret.mp4"), b"a password").unwrap();
+        fs::write(root.join("moov.mp4"), old_mov).unwrap();
+        fs::write(root.join("wrong.webm"), mp4).unwrap();
+        fs::write(root.join("clip.txt"), mp4).unwrap();
+        fs::create_dir(root.join("folder.mp4")).unwrap();
+        for name in ["secret.mp4", "moov.mp4", "wrong.webm", "clip.txt", "folder.mp4", "gone.mp4"] {
+            assert_eq!(read_video(&at(name)), Err(UNREADABLE_VIDEO), "{name}");
+        }
+        for path in ["a.mp4", r"\\server\share\a.mp4", "//server/share/a.mp4"] {
+            assert_eq!(read_video(path), Err(UNREADABLE_VIDEO), "{path}");
+        }
+        let big = fs::OpenOptions::new().write(true).open(root.join("a.mp4")).unwrap();
+        big.set_len(MAX_VIDEO_BYTES + 1).unwrap();
+        drop(big);
+        assert_eq!(read_video(&at("a.mp4")), Err(VIDEO_TOO_LARGE));
         fs::remove_dir_all(root).unwrap();
     }
 }

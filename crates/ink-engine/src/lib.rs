@@ -71,6 +71,8 @@ mod wave2b_tests;
 #[cfg(test)]
 mod cpu_engine_tests;
 #[cfg(test)]
+mod second_view_stroke_tests;
+#[cfg(test)]
 mod collab_history_sync_tests;
 #[cfg(test)]
 mod collab_live_draft_tests;
@@ -131,7 +133,8 @@ pub use types::{
     EngineCommand, EngineDiagnostics, EngineEvent, GpuInitPreferences, GpuPowerPreference,
     InteractionPolicy, ModifierAction, ModifierKeyBindings, NativeInputSample, NativeNavEvent,
     NativeNavGesture, NativeToolKind, ScratchpadStrokeInput, ScratchpadStrokePoint, SurfaceTarget,
-    ThumbnailUpdate, UiRect, ViewportRect, WheelNavMode,
+    ThumbnailUpdate, UiRect, ViewportRect, WheelNavMode, INPUT_BACKEND_MOUSE,
+    INPUT_BACKEND_SECOND_VIEW, INPUT_BACKEND_TOUCH, INPUT_BACKEND_WININK, INPUT_BACKEND_WINTAB,
 };
 #[cfg(target_os = "linux")]
 pub use types::{

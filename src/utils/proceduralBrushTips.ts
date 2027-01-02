@@ -4461,3 +4461,118 @@ export function generateOrganicSpongeStippleSubTip(variant: number): string {
     }
   });
 }
+
+// -------------------------------------------------------------
+// Background painting (bijutsu)
+// -------------------------------------------------------------
+
+/**
+ * Flat gouache head for background painting: narrow along the stroke, the full diameter across it,
+ * a solid body, and separate bristle rows along both side edges.
+ */
+export function generateFlatGouacheTip(): string {
+  return buildCachedPng('tip:flat-gouache-256', HI_TIP_SIZE, (data, size) => {
+    const half = size * 0.5;
+    const rx = size * 0.2;
+    const ry = size * 0.49;
+    // Bare rows near both edges, unevenly placed: overlapping dabs cannot fill them in.
+    const grooves = [[-0.86, -0.79], [-0.65, -0.61], [0.71, 0.76], [0.88, 0.93]];
+    for (let y = 0; y < size; y++) {
+      const v = (y - half + 0.5) / ry;
+      if (Math.abs(v) > 1.02 || grooves.some(([from, to]) => v > from && v < to)) continue;
+      for (let x = 0; x < size; x++) {
+        const ux = Math.abs(x - half + 0.5) / rx;
+        writeAlphaPixel(data, (y * size + x) * 4, 1 - smoothstep(0.86, 1.02, ux));
+      }
+    }
+  });
+}
+
+/** One clump of small leaves, 3 variants (0..2), for foliage and canopies. */
+export function generateFoliageClusterSubTip(variant: number): string {
+  const v = ((Math.floor(variant) % 3) + 3) % 3;
+  return buildCachedPng(`tip:foliage-cluster-256-v${v}`, HI_TIP_SIZE, (data, size) => {
+    const rand = createPrng(0xf0117 + v * 0x1f3b);
+    const half = size * 0.5;
+    const leaves = Array.from({ length: 13 }, (_, i) => {
+      const around = i * 2.4 + rand() * 0.9;
+      const out = Math.sqrt((i + 0.5) / 13) * size * 0.33;
+      const turn = around + (rand() - 0.5) * 1.6;
+      const length = size * (0.09 + rand() * 0.06);
+      return {
+        x: half + Math.cos(around) * out,
+        y: half + Math.sin(around) * out,
+        cos: Math.cos(turn),
+        sin: Math.sin(turn),
+        length,
+        width: length * (0.38 + rand() * 0.16),
+      };
+    });
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        let alpha = 0;
+        for (const leaf of leaves) {
+          const dx = x + 0.5 - leaf.x;
+          const dy = y + 0.5 - leaf.y;
+          const along = (dx * leaf.cos + dy * leaf.sin) / leaf.length;
+          // Pointed at both ends.
+          const across = (-dx * leaf.sin + dy * leaf.cos) / (leaf.width * Math.max(0.15, 1 - along * along * 0.7));
+          alpha = Math.max(alpha, 1 - smoothstep(0.88, 1.04, Math.hypot(along, across)));
+        }
+        writeAlphaPixel(data, (y * size + x) * 4, alpha);
+      }
+    }
+  });
+}
+
+/** A cumulus puff, 3 variants (0..2): a bumpy, firm top and a soft underside that lifts off. */
+export function generateCumulusPuffSubTip(variant: number): string {
+  const v = ((Math.floor(variant) % 3) + 3) % 3;
+  return buildCachedPng(`tip:cumulus-puff-256-v${v}`, HI_TIP_SIZE, (data, size) => {
+    const rand = createPrng(0xc1009 + v * 0x2ab7);
+    const half = size * 0.5;
+    const bumps = Array.from({ length: 7 }, (_, i) => {
+      const u = i / 6 - 0.5;
+      return {
+        x: half + (u * 0.56 + (rand() - 0.5) * 0.08) * size,
+        y: half + (-0.16 + Math.abs(u) * 0.2 + (rand() - 0.5) * 0.14) * size,
+        r: size * (0.13 + rand() * 0.07),
+      };
+    });
+    bumps.push({ x: half, y: half + size * 0.06, r: size * 0.3 });
+    for (let y = 0; y < size; y++) {
+      const lift = 1 - 0.85 * smoothstep(0.5, 0.86, (y + 0.5) / size);
+      for (let x = 0; x < size; x++) {
+        let alpha = 0;
+        for (const bump of bumps) {
+          const d = Math.hypot(x + 0.5 - bump.x, y + 0.5 - bump.y) / bump.r;
+          alpha = Math.max(alpha, 1 - smoothstep(0.55, 1, d));
+        }
+        writeAlphaPixel(data, (y * size + x) * 4, alpha * lift);
+      }
+    }
+  });
+}
+
+/** Separate stiff bristles in a row across the stroke, which leave broken parallel tracks. */
+export function generateDryBristleTrackTip(): string {
+  return buildCachedPng('tip:dry-bristle-track-256', HI_TIP_SIZE, (data, size) => {
+    const rand = createPrng(0xd47b5);
+    const half = size * 0.5;
+    const tracks = 13;
+    for (let i = 0; i < tracks; i++) {
+      const cy = half + ((i + 0.5) / tracks - 0.5) * size * 0.94 + (rand() - 0.5) * size * 0.03;
+      const thick = size * (0.012 + rand() * 0.018);
+      const reach = size * (0.14 + rand() * 0.12);
+      const cx = half + (rand() - 0.5) * size * 0.18;
+      const load = 0.6 + rand() * 0.4;
+      for (let y = Math.max(0, Math.floor(cy - thick - 1)); y < Math.min(size, cy + thick + 1); y++) {
+        const across = 1 - smoothstep(0.65, 1.1, Math.abs(y + 0.5 - cy) / thick);
+        for (let x = 0; x < size; x++) {
+          const along = 1 - smoothstep(0.6, 1, Math.abs(x + 0.5 - cx) / reach);
+          writeAlphaPixel(data, (y * size + x) * 4, across * along * load);
+        }
+      }
+    }
+  });
+}

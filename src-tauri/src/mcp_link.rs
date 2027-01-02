@@ -475,8 +475,8 @@ impl Helper {
             .ok_or(LinkError::Closed)?;
         let mut reply = Vec::new();
         let sent = stream.write_all(request.as_bytes()).await;
-        // The app answers every call within its own deadline, so this only ends if it hangs.
-        let read = tokio::time::timeout(Duration::from_secs(90), stream.read_to_end(&mut reply));
+        // The app answers every call within its queue + claim deadline, so this only ends if it hangs.
+        let read = tokio::time::timeout(Duration::from_secs(160), stream.read_to_end(&mut reply));
         if sent.is_err() || !matches!(read.await, Ok(Ok(_))) {
             return Err(LinkError::Lost);
         }
@@ -493,7 +493,7 @@ impl Helper {
 }
 
 /// Answers a client until it closes the input. Tool calls run beside each other so a ping is
-/// answered during a long one; the app itself still takes them in turn.
+/// answered during a long one; the app takes up to four in flight and commits them in turn.
 async fn serve<R, W>(helper: Arc<Helper>, input: R, mut output: W, watch: Duration)
 where
     R: AsyncBufRead + Unpin,

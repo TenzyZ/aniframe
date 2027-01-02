@@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AnimationTimeline, LayerItem } from '../../../types/editor';
 import { getShownCelIds, getTimelineCelIds } from '../../../utils/animationEngine';
 import type { RgbaImage } from '../../../utils/contactSheet';
+import { decodePng } from '../../../utils/pixelPatch';
 import { MCP_CATALOG, buildMcpToolDefinitions, getToolSchema, isActionTool } from '../mcpCatalog';
 import { computeMcpRevision, dispatchMcpTool, type McpEditorAdapter, type McpEditorSnapshot } from '../mcpDispatcher';
 import type { McpCallToolResult } from '../mcpIpc';
-import { areaAround, findDifference } from '../liveView/pixels';
+import { frameSelectView } from '../liveView/app';
+import { areaAround, findDifference, pixelView } from '../liveView/pixels';
 import { LIVE_VIEWS } from '../liveView/registry';
+import type { LiveViewCall } from '../liveView/types';
+import { encodeRgbaPng } from '../pngEncode';
 import { McpSessionController, useMcpSessionStore, type McpSessionDeps } from '../mcpSession';
 
 const ctx = { sessionId: 's1', requestId: 'q1', docId: 'doc-1' };
@@ -175,15 +179,15 @@ describe('the picture in the reply', () => {
     expect(sizeOf(most)).toEqual([768, 576]);
   });
 
-  it('renders nothing for look none, and refuses another word', async () => {
+  it('gives the normal picture for look none, and refuses another word', async () => {
     const e = editor();
     const res = await draw(e, { look: 'none' });
     expect(res.isError).toBeUndefined();
-    expect(res.content).toHaveLength(1);
-    expect(e.renderPreview).not.toHaveBeenCalled();
+    expect(images(res)).toHaveLength(1);
+    expect(e.renderPreview).toHaveBeenCalled();
     const bad = await draw(e, { look: 'huge' });
     expect(bad.isError).toBe(true);
-    expect(texts(bad)[0]).toMatch(/look must be one of: auto, wide, none\. Nothing was changed/);
+    expect(texts(bad)[0]).toMatch(/look must be one of: auto, wide, both\. Nothing was changed/);
     expect(e.adapter.drawStrokes).toHaveBeenCalledTimes(1);
   });
 
@@ -321,8 +325,12 @@ describe('agent_undo of a timing change', () => {
   });
 
   it('says the timing facts when no view of the action is remembered', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const e = timed();
-    await hold(e, { look: 'none' });
+    const orig = e.renderPreview.getMockImplementation()!;
+    e.renderPreview.mockRejectedValue(new Error('GPU lost'));
+    await hold(e);
+    e.renderPreview.mockImplementation(orig);
     const res = await call(e, 'agent_undo');
     expect(res.isError).toBeUndefined();
     expect(lastText(res)).toMatch(/held 4/);
@@ -492,14 +500,14 @@ describe('a stale write', () => {
     expect(texts(res).join(' ')).not.toContain('canvas_state');
   });
 
-  it('keeps the plain refusal when no picture goes with it', async () => {
+  it('keeps the plain refusal when no picture goes with it, and still pictures look none', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const e = editor();
     const stale = (extra: Record<string, unknown>) =>
       dispatchMcpTool(ctx, 'draw_strokes', { expectedRevision: 'r0', layerId: 'ink', strokes: [stroke(1, 1)], ...extra }, e.adapter);
     const none = await stale({ look: 'none' });
-    expect(none.content).toHaveLength(1);
-    expect(texts(none)[0]).toContain('Call canvas_state and try again.');
+    expect(images(none)).toHaveLength(1);
+    expect(texts(none)[0]).toContain('Look at the picture');
     e.renderPreview.mockRejectedValue(new Error('GPU lost'));
     const failed = await stale({});
     expect(texts(failed)[0]).toContain('Call canvas_state and try again.');
@@ -588,11 +596,11 @@ describe('canvas_new', () => {
     expect(images(sent[0])).toHaveLength(1);
   });
 
-  it('takes look none', async () => {
+  it('still answers with the new canvas for look none', async () => {
     const { e, sent } = await ask({ mode: 'drawing', look: 'none' });
     expect(sent[0].isError).toBeUndefined();
-    expect(images(sent[0])).toHaveLength(0);
-    expect(e.renderPreview).not.toHaveBeenCalled();
+    expect(images(sent[0])).toHaveLength(1);
+    expect(e.renderPreview).toHaveBeenCalled();
   });
 });
 
@@ -603,7 +611,7 @@ describe('the registry', () => {
     for (const name of actions) expect(LIVE_VIEWS[name], name).toBeTruthy();
     for (const name of Object.keys(LIVE_VIEWS)) expect(actions, name).toContain(name);
     const silent = Object.entries(LIVE_VIEWS).filter(([, entry]) => typeof entry !== 'function').map(([name]) => name);
-    expect(silent.sort()).toEqual(['checkpoint_create', 'document_save']);
+    expect(silent.sort()).toEqual(['animation_play', 'checkpoint_create', 'document_save', 'sketch_lock', 'view_set']);
   });
 
   it('advertises look on action tools only, without a description', () => {
@@ -611,7 +619,7 @@ describe('the registry', () => {
       const properties = (def.inputSchema as { properties: Record<string, any> }).properties;
       const look = properties.look;
       if (!isActionTool(def.name)) expect(look, def.name).toBeUndefined();
-      else if (def.name !== 'scene3d_set') expect(look, def.name).toEqual({ type: 'string', enum: ['auto', 'wide', 'none'] });
+      else if (def.name !== 'scene3d_set') expect(look, def.name).toEqual({ type: 'string', enum: ['auto', 'wide', 'both'] });
     }
     // `scene3d_set` already had a `look` of its own, which keeps working.
     const both = getToolSchema('scene3d_set')!.properties!.look.anyOf!;
@@ -647,5 +655,214 @@ describe('the changed area', () => {
       .toEqual({ x: 376, y: 176, width: 88, height: 88 });
     expect(areaAround({ x: 0, y: 0, width: 200, height: 100 }, { width: 500, height: 250 }, doc))
       .toEqual({ x: 0, y: 0, width: 920, height: 460 });
+  });
+});
+
+/** Every picture of a reply, decoded. */
+const pictures = (res: McpCallToolResult) =>
+  images(res).map((c) => decodePng(Uint8Array.from(atob(c.type === 'image' ? c.data : ''), (char) => char.charCodeAt(0))));
+
+describe('look both', () => {
+  /** The mock paints 4 px past the points, so this is an eye 80 px wide and 30 tall at (300, 200). */
+  const eye = { color: '#000000', size: 4, points: [{ x: 300, y: 200 }, { x: 376, y: 226 }] };
+  const both = (e: Editor, extra: Record<string, unknown> = {}) => draw(e, { look: 'both', strokes: [eye], ...extra });
+  const everywhere = { color: '#000000', size: 4, points: [{ x: 0, y: 0 }, { x: 790, y: 590 }] };
+
+  it('gives an 80 px eye at least 4 times larger and the whole canvas, in one call', async () => {
+    const res = await both(editor());
+    expect(res.isError).toBeUndefined();
+    expect(res.content.map((c) => c.type)).toEqual(['text', 'image', 'text', 'image', 'text']);
+    const { crop, scale, whole } = view(res);
+    expect(scale).toBeGreaterThanOrEqual(4);
+    expect(texts(res)[1]).toMatch(/^Close-up\. Preview /);
+    expect(texts(res)[1]).toContain(`by ${(1 / scale).toFixed(4)} and add (${crop.x}, ${crop.y})`);
+    expect(texts(res)[2]).toMatch(/^Whole canvas\. Preview 768x576 of a 800x600 document/);
+    expect(whole).toEqual({ width: 768, height: 576, scale: 0.96 });
+    const [near, far] = pictures(res);
+    expect(Math.max(near.width, near.height)).toBeLessThanOrEqual(768);
+    expect([near.width, near.height]).toEqual([view(res).width, view(res).height]);
+    expect([near.width, near.height]).toEqual([Math.round(crop.width * scale), Math.round(crop.height * scale)]);
+    expect([far.width, far.height]).toEqual([768, 576]);
+    // Where the text says the eye is, it is: black inside, paper just outside.
+    const at = (x: number, y: number) => near.rgba[(Math.floor((y - crop.y) * scale) * near.width + Math.floor((x - crop.x) * scale)) * 4];
+    expect([at(301, 215), at(379, 215), at(298, 215), at(382, 215)]).toEqual([0, 0, 255, 255]);
+  });
+
+  it('enlarges the close-up of the default look too, to 512 at most', async () => {
+    const res = await draw(editor(), { strokes: [eye] });
+    expect(images(res)).toHaveLength(1);
+    // A whole number of times, so the close-up may stop short of 512.
+    const { crop, scale } = view(res);
+    expect(Number.isInteger(scale) && scale >= 3).toBe(true);
+    expect(sizeOf(res)).toEqual([crop.width * scale, crop.height * scale]);
+    expect(Math.max(...sizeOf(res))).toBeLessThanOrEqual(512);
+    expect(view(res)).not.toHaveProperty('whole');
+  });
+
+  it('sends one whole picture for a large change, and none without a change', async () => {
+    const large = await both(editor(), { strokes: [everywhere] });
+    expect(images(large)).toHaveLength(1);
+    expect(sizeOf(large)).toEqual([768, 576]);
+    expect(lastText(large)).toMatch(/^Whole canvas\. The change covers most of it, so there is no close-up\. /);
+    expect(view(large)).not.toHaveProperty('whole');
+
+    const e = editor();
+    e.adapter.drawStrokes.mockResolvedValue({ modified: false });
+    const none = await both(e);
+    expect(images(none)).toHaveLength(0);
+    expect(lastText(none)).toBe('No visible change: the tool changed no pixels.');
+  });
+
+  it('puts the ghosts of a cel on the close-up only, rendered fine enough for it', async () => {
+    const snap = { layers: [layer('a'), layer('b'), layer('paper')], timeline: timeline({ 0: 'a', 4: 'b' }) };
+    const e = editor(snap);
+    e.paint.a = [{ x: 290, y: 190, width: 30, height: 30, color: 0 }];
+    const res = await both(e, { layerId: 'b' });
+    expect(images(res)).toHaveLength(2);
+    const tinted = ({ rgba }: { rgba: Uint8ClampedArray }) => rgba.some((value, i) => i % 4 === 0 && value > rgba[i + 1] + 30);
+    const [near, far] = pictures(res);
+    expect(tinted(near)).toBe(true);
+    expect(tinted(far)).toBe(false);
+    expect(view(res).ghosts).toEqual([0]);
+    expect(texts(res)[1]).toContain('before it (frame 0) is tinted red');
+    expect(texts(res)[2]).not.toContain('tinted');
+    expect(e.adapter.groups.storyboard.renderLayers).toHaveBeenCalledWith('doc-1', ['a'], 800);
+  });
+
+  it('is taken by a batch, which keeps one sheet for several frames', async () => {
+    const step = (layerId: string) => ({ tool: 'draw_strokes', arguments: { layerId, strokes: [eye] } });
+    const res = await call(editor(), 'batch_edit', { look: 'both', steps: [step('ink')] });
+    expect(res.isError).toBeUndefined();
+    expect(images(res)).toHaveLength(2);
+    expect(texts(res).filter((t) => /^(Close-up|Whole canvas)\./.test(t))).toHaveLength(2);
+
+    const e = editor({ layers: [layer('a'), layer('b'), layer('paper')], timeline: timeline({ 0: 'a', 4: 'b' }) });
+    const sheet = await call(e, 'batch_edit', { look: 'both', steps: [step('a'), step('b')] });
+    expect(images(sheet)).toHaveLength(1);
+    expect(view(sheet).frames).toEqual([0, 4]);
+  });
+
+  it('keeps the close-up when the whole canvas cannot be rendered', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const e = editor();
+    const real = e.renderPreview.getMockImplementation()!;
+    e.renderPreview.mockImplementation(async (doc, maxSize, asked = {}) => {
+      if (!asked.crop && maxSize === 768) throw new Error('GPU lost');
+      return real(doc, maxSize, asked);
+    });
+    const res = await both(e);
+    expect(res.isError).toBeUndefined();
+    expect(images(res)).toHaveLength(1);
+    expect(lastText(res)).toMatch(/^Close-up\..* The whole canvas picture was skipped\.$/);
+    expect(view(res)).not.toHaveProperty('whole');
+  });
+
+  it('does not start the second picture near the deadline', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const e = editor();
+    const real = e.adapter.drawStrokes.getMockImplementation()!;
+    e.adapter.drawStrokes.mockImplementation(async (...args) => {
+      now += 19_000;
+      return real(...args);
+    });
+    const res = await both(e);
+    expect(images(res)).toHaveLength(1);
+    expect(lastText(res)).toContain('The whole canvas picture was skipped.');
+  });
+
+  it('is one wide picture for a refused stale write', async () => {
+    const e = editor();
+    const held = (await draw(e)).structuredContent!.revision;
+    e.add('ink', { x: 600, y: 400, width: 50, height: 50, color: 10 });
+    e.artistTouches();
+    const res = await dispatchMcpTool(ctx, 'draw_strokes', { expectedRevision: held, layerId: 'ink', strokes: [eye], look: 'both' }, e.adapter);
+    expect(res.isError).toBe(true);
+    expect(images(res)).toHaveLength(1);
+    expect(sizeOf(res)).toEqual([768, 576]);
+  });
+
+  const viewCall = (e: Editor, tool = 'draw_strokes'): LiveViewCall => ({
+    ctx, tool, args: { layerId: 'ink' }, adapter: e.adapter, options: {}, before: { ...e.snapshot }, look: 'both',
+  });
+
+  /** Runs the pixel view around `change`, as a tool that answers with `focus` would. */
+  async function focused(focus: unknown, tool = 'draw_strokes') {
+    const e = editor();
+    const finish = await pixelView(viewCall(e, tool));
+    e.add('ink', { x: 0, y: 0, width: 800, height: 600, color: 120 });
+    return (await finish({ content: [], structuredContent: { focus } }))!;
+  }
+
+  it('shows the box a tool asks for, while what changed is still told', async () => {
+    const shown = await focused({ x: 600, y: 100, width: 40, height: 30 });
+    expect(shown.meta.crop).toEqual({ x: 576, y: 76, width: 88, height: 78 });
+    expect(shown.meta.changed).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+    expect(shown.meta.changedShare).toBe(1);
+    expect(shown.text).toMatch(/^Close-up\. /);
+    expect(shown.second?.text).toMatch(/^Whole canvas\. /);
+
+    const edge = await focused({ x: 780, y: -10, width: 100, height: 40 });
+    expect(edge.meta.crop).toEqual({ x: 756, y: 0, width: 44, height: 54 });
+    const outside = await focused({ x: 900, y: 100, width: 10, height: 10 });
+    expect(outside.meta).not.toHaveProperty('crop');
+    const big = await focused({ x: 0, y: 0, width: 700, height: 500 });
+    expect(big.second).toBeUndefined();
+
+    const fill = await focused({ x: 600, y: 100, width: 40, height: 30 }, 'fill_area');
+    expect(fill.text).toContain('The fill covered 100% of the canvas.');
+  });
+
+  it('sends one whole picture when the canvas was resized', async () => {
+    const e = editor();
+    const finish = await pixelView(viewCall(e, 'canvas_resize'));
+    e.snapshot.width = 900;
+    const shown = (await finish({ content: [], structuredContent: {} }))!;
+    expect(shown.text).toMatch(/^Whole canvas\. It was resized, so there is no close-up\. /);
+    expect(shown.second).toBeUndefined();
+  });
+
+  it('is the wide picture for a view of the app', async () => {
+    const e = editor();
+    const finish = await frameSelectView(viewCall(e, 'frame_select'));
+    const shown = (await finish({ content: [] }))!;
+    expect([shown.image!.width, shown.image!.height]).toEqual([768, 576]);
+  });
+});
+
+describe('the cost of look both on a 1920x1080 document', () => {
+  it('is measured apart from the renders, which are mocked', async () => {
+    const e = editor({ width: 1920, height: 1080 });
+    // Lines and flats all over, so that the PNGs are not trivial.
+    e.paint.paper = Array.from({ length: 900 }, (_, i) => ({
+      x: (i * 137) % 1880, y: (i * 89) % 1050, width: 3 + (i % 40), height: 3 + (i % 23), color: (i * 29) % 256,
+    }));
+    const real = e.renderPreview.getMockImplementation()!;
+    let rendering = 0;
+    e.renderPreview.mockImplementation(async (...args) => {
+      const from = performance.now();
+      const out = await real(...args);
+      rendering += performance.now() - from;
+      return out;
+    });
+    const timed = async (look: string, x: number) => {
+      rendering = 0;
+      const from = performance.now();
+      const res = await draw(e, { look, strokes: [{ color: '#000000', size: 4, points: [{ x, y: 500 }, { x: x + 76, y: 526 }] }] });
+      return { res, ms: performance.now() - from - rendering };
+    };
+    await timed('both', 100);
+    const wide = await timed('wide', 400);
+    const both = await timed('both', 800);
+    expect(images(both.res)).toHaveLength(2);
+    const encoding = pictures(both.res).map((image) => {
+      const from = performance.now();
+      encodeRgbaPng(image.width, image.height, image.rgba);
+      return `${image.width}x${image.height} ${(performance.now() - from).toFixed(0)} ms`;
+    });
+    console.info(
+      `1920x1080 without the renders: look both ${both.ms.toFixed(0)} ms, look wide ${wide.ms.toFixed(0)} ms. ` +
+        `PNG encoding alone: ${encoding.join(', ')}.`
+    );
   });
 });

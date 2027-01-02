@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Trash2, EyeOff, AlertTriangle, X, FileText } from 'lucide-react';
 import { RecentDocument, formatFileSize } from '../utils/recentDocumentsManager';
 import { isImeComposing, useI18n } from '../i18n';
+import { useDialogFocus } from './ui/useDialogFocus';
 
 interface DeleteDocumentModalProps {
   isOpen: boolean;
@@ -19,6 +20,9 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
   onPermanentlyDelete,
 }) => {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocus(Boolean(isOpen && document), dialogRef);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -38,9 +42,11 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-document-modal-title"
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >

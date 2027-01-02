@@ -2,12 +2,14 @@
  * Storyboards: `storyboard_create` lays panels out in the open canvas, `animation_preview`
  * shows several moments of an animation at once.
  */
+import { getFolderDescendantIds } from '../../../hooks/layerManager/layerTreeOps';
 import { t } from '../../../i18n';
 import type { AnimationTimeline } from '../../../types/editor';
 import {
   getCelSpanAtFrame,
   getCelSpans,
   getDrawingStartFrames,
+  getOnionSkinFrames,
   getShownCelIds,
   MAIN_TRACK_ID,
   trackView,
@@ -279,8 +281,151 @@ const storyboardCreate: McpTool = {
 
 const MAX_TILES = 24;
 const SHEET_SIZE = MCP_LIMITS.maxPreviewSize;
-const BEFORE: [number, number, number] = [230, 50, 50];
-const AFTER: [number, number, number] = [40, 90, 230];
+const BEFORE: [number, number, number] = [0, 188, 212];
+const AFTER: [number, number, number] = [236, 72, 153];
+const MAX_ONION_SIDE = 5;
+
+function parseHexTint(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!hex || !hex.startsWith('#')) return fallback;
+  const raw = hex.slice(1);
+  if (raw.length === 3 && /^[0-9a-fA-F]{3}$/.test(raw)) {
+    return [
+      parseInt(raw[0] + raw[0], 16),
+      parseInt(raw[1] + raw[1], 16),
+      parseInt(raw[2] + raw[2], 16),
+    ];
+  }
+  if (raw.length === 6 && /^[0-9a-fA-F]{6}$/.test(raw)) {
+    return [
+      parseInt(raw.slice(0, 2), 16),
+      parseInt(raw.slice(2, 4), 16),
+      parseInt(raw.slice(4, 6), 16),
+    ];
+  }
+  return fallback;
+}
+
+/** What `renderLayers` gives, measured: where the paint is and how much of it there is per pixel. */
+function paintedCentre(image: RgbaImage | null): { x: number; y: number } | null {
+  if (!image) return null;
+  let x = 0;
+  let y = 0;
+  let total = 0;
+  for (let i = 3; i < image.rgba.length; i += 4) {
+    const alpha = image.rgba[i];
+    if (!alpha) continue;
+    const pixel = (i - 3) / 4;
+    x += ((pixel % image.width) + 0.5) * alpha;
+    y += (Math.floor(pixel / image.width) + 0.5) * alpha;
+    total += alpha;
+  }
+  return total ? { x: x / total, y: y / total } : null;
+}
+
+/** 0 for the same paint in the same place, 100 for two drawings that share no pixel. */
+function differentPercent(a: RgbaImage, b: RgbaImage): number {
+  let apart = 0;
+  let all = 0;
+  for (let i = 3; i < a.rgba.length; i += 4) {
+    const other = b.rgba[i] ?? 0;
+    const same = Math.abs(a.rgba[i - 3] - (b.rgba[i - 3] ?? 0)) + Math.abs(a.rgba[i - 2] - (b.rgba[i - 2] ?? 0)) +
+      Math.abs(a.rgba[i - 1] - (b.rgba[i - 1] ?? 0));
+    const alpha = Math.max(a.rgba[i], other);
+    // Paint of another colour in the same place differs too.
+    apart += Math.max(Math.abs(a.rgba[i] - other), Math.min(a.rgba[i], other) * (same / 765));
+    all += alpha;
+  }
+  return all ? Math.round((apart / all) * 100) : 0;
+}
+
+/** Each stretch of `from..to` that shows the same drawings, empty stretches included. */
+function drawingsBetween(timeline: AnimationTimeline, from: number, to: number, valid: ReadonlySet<string>) {
+  const drawings: Array<{ frame: number; hold: number; ids: string[] }> = [];
+  for (let f = from; f <= to; f++) {
+    const ids = getShownCelIds(timeline, f, valid);
+    const last = drawings[drawings.length - 1];
+    if (last && last.ids.join('\n') === ids.join('\n')) last.hold++;
+    else drawings.push({ frame: f, hold: 1, ids });
+  }
+  return drawings;
+}
+
+/** Each drawing in the range with its time on screen, and how far it moved from the one before. */
+async function timingSheet({ ctx, args, adapter, snapshot }: McpToolContext) {
+  const timeline = requireTimeline(snapshot);
+  const { fps, totalFrames } = timeline;
+  const from = (args.from as number | undefined) ?? 0;
+  const to = (args.to as number | undefined) ?? totalFrames - 1;
+  if (from > to || to >= totalFrames) throw new ToolError(`from and to must lie in 0..${totalFrames - 1}, from first.`);
+
+  const byId = new Map(snapshot.layers.map((l) => [l.id, l]));
+  const all = drawingsBetween(timeline, from, to, new Set(byId.keys()));
+  const drawings = all.slice(0, MAX_TILES);
+  const layout = layoutContactSheet(drawings.length, snapshot.width, snapshot.height, SHEET_SIZE);
+  const size = Math.max(layout.tileWidth, layout.tileHeight);
+  const longest = Math.max(...drawings.map((drawing) => drawing.hold));
+
+  const tiles = [];
+  const listed: Array<{ frame: number; hold: number; ms: number; empty: boolean; sameAsFrame?: number }> = [];
+  const changes: Array<{ from: number; to: number; moved: number; dx: number; dy: number; differentPercent: number }> = [];
+  const seen = new Map<string, number>();
+  let before: { frame: number; ids: string[] } | null = null;
+  // Only the drawings that changed, on a clear ground: a still one on another track, the paper and
+  // backgrounds would hold the centre back. A drawing can be a folder, whose paint is inside it.
+  const measured = new Map<string, Promise<{ image: RgbaImage; centre: { x: number; y: number } } | null>>();
+  const measure = (drawn: string[]) => {
+    const key = drawn.join('\n');
+    const known = measured.get(key);
+    if (known) return known;
+    const shown = drawn
+      .flatMap((id) => [id, ...getFolderDescendantIds(snapshot.layers, id)])
+      .filter((id) => adapter.isLayerEffectivelyVisible(id));
+    const found = (async () => {
+      const image = shown.length ? await adapter.groups.storyboard.renderLayers(ctx.docId, shown, 512) : null;
+      const centre = paintedCentre(image);
+      return image && centre ? { image, centre } : null;
+    })();
+    measured.set(key, found);
+    return found;
+  };
+
+  for (const { frame: at, hold, ids } of drawings) {
+    const image = await adapter.renderPreview(ctx.docId, size, { frame: at });
+    if (!image) throw new ToolError('The preview could not be rendered. The GPU canvas may not be ready.');
+    const ms = Math.round((hold * 1000) / fps);
+    tiles.push({ image, label: `F${at} X${hold} ${ms}MS`, bar: hold / longest });
+    const key = ids.join('\n');
+    const sameAsFrame = key ? seen.get(key) : undefined;
+    if (key && sameAsFrame === undefined) seen.set(key, at);
+    listed.push({ frame: at, hold, ms, empty: !key, ...(sameAsFrame === undefined ? {} : { sameAsFrame }) });
+
+    if (before) {
+      const old = before.ids;
+      const gone = await measure(old.filter((id) => !ids.includes(id)));
+      const come = await measure(ids.filter((id) => !old.includes(id)));
+      if (gone && come) {
+        const dx = Math.round(((come.centre.x - gone.centre.x) * snapshot.width) / come.image.width);
+        const dy = Math.round(((come.centre.y - gone.centre.y) * snapshot.height) / come.image.height);
+        changes.push({
+          from: before.frame, to: at, moved: Math.round(Math.hypot(dx, dy)), dx, dy,
+          differentPercent: differentPercent(gone.image, come.image),
+        });
+      }
+    }
+    before = { frame: at, ids };
+  }
+
+  const left = all.length - drawings.length;
+  const moves = changes.map((c) => `F${c.from}>F${c.to} ${c.moved} px, ${c.differentPercent}% different`).join('; ');
+  return imageResult(
+    composeContactSheet(layout, tiles),
+    `${drawings.length} drawing(s) of frames ${from}..${to} at ${fps} fps, in reading order: frame, hold, time on screen; ` +
+      'the bar under each shows the time to scale.' +
+      (moves ? ` Moved (centre of the paint, document px): ${moves}.` : ' No movement to measure.') +
+      (left > 0 ? ` ${left} more drawing(s): call again from frame ${all[MAX_TILES].frame}.` : ''),
+    { fps, from, to, drawings: listed, changes }
+  );
+}
 
 /** How long the picture at `frame` stays the same, on every track; 0 where nothing is drawn. */
 export function holdAt(timeline: AnimationTimeline, frame: number, valid: ReadonlySet<string>): number {
@@ -314,24 +459,49 @@ const animationPreview: McpTool = {
   name: 'animation_preview',
   title: 'Animation preview',
   description:
-    'See several moments of an animation in one picture, to judge motion, timing and continuity. By default a contact sheet with one tile per cel, labelled with its zero-based frame and hold length (F12 X4 is frame 12, held 4 frames). mode onion shows one frame with the drawing before it tinted red and the one after it tinted blue.',
+    'See moments of an animation in one picture. Default: contact sheet (F12 X4 = frame 12, hold 4). mode onion follows document onion skin settings (up to 5 per side), with optional previousFrames/nextFrames overrides. mode timing (from..to): every drawing with its time on screen and how far it moved, to judge spacing.',
   schema: objectSchema({
-    mode: { type: 'string', enum: ['sheet', 'onion'], description: 'Defaults to sheet.' },
+    mode: { type: 'string', enum: ['sheet', 'onion', 'timing'], description: 'Defaults to sheet.' },
+    from: { ...frame, description: 'timing only: first frame.' },
+    to: { ...frame, description: 'timing only: last frame.' },
     frames: {
       type: 'array', minItems: 1, maxItems: MAX_TILES, items: frame,
-      description: 'sheet only: the frames to show. Defaults to the start of every cel, at most 24.',
+      description: 'sheet only: frames to show (defaults to every cel start, max 24).',
     },
-    frame: { ...frame, description: 'onion only: the frame to look at. Defaults to the current one.' },
-    track: { ...celTrack, description: 'onion only: the animation track compared. Defaults to main.' },
+    frame: { ...frame, description: 'onion only: frame to inspect (defaults to current).' },
+    track: { ...celTrack, description: 'onion only: track compared (defaults to main).' },
+    previousFrames: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_ONION_SIDE,
+      description: 'onion only: previous drawings (0..5).',
+    },
+    nextFrames: {
+      type: 'integer',
+      minimum: 0,
+      maximum: MAX_ONION_SIDE,
+      description: 'onion only: next drawings (0..5).',
+    },
   }),
   kind: 'read',
-  async run({ ctx, args, adapter, snapshot }) {
+  async run(tool) {
+    const { ctx, args, adapter, snapshot } = tool;
     const timeline = requireTimeline(snapshot);
     const { totalFrames } = timeline;
+    if (args.mode === 'timing') {
+      if (args.frames || args.frame !== undefined || args.track !== undefined || args.previousFrames !== undefined || args.nextFrames !== undefined) {
+        throw new ToolError('Mode timing takes only from and to.');
+      }
+      return timingSheet(tool);
+    }
+    if (args.from !== undefined || args.to !== undefined) throw new ToolError('from and to are for mode timing.');
     const onion = args.mode === 'onion';
     const chosen = args.frames as number[] | undefined;
     if (onion && chosen) throw new ToolError('frames is for the sheet. For onion give frame.');
     if (!onion && args.frame !== undefined) throw new ToolError('frame is for mode onion. For the sheet give frames.');
+    if (!onion && (args.previousFrames !== undefined || args.nextFrames !== undefined)) {
+      throw new ToolError('previousFrames and nextFrames are for mode onion.');
+    }
     const outside = [...(chosen ?? []), (args.frame as number | undefined) ?? 0].find((f) => f >= totalFrames);
     if (outside !== undefined) throw new ToolError(`The timeline has ${totalFrames} frames (0..${totalFrames - 1}).`);
 
@@ -348,25 +518,71 @@ const animationPreview: McpTool = {
 
     if (onion) {
       const at = (args.frame as number | undefined) ?? timeline.currentFrame;
-      const spans = getCelSpans(view, valid);
-      const here = getCelSpanAtFrame(view, at, valid);
-      const before = spans.filter((s) => s.startFrame + s.duration <= at && s.layerId !== here?.layerId).pop();
-      const after = spans.find((s) => s.startFrame > at && s.layerId !== here?.layerId);
-      if (!before && !after) throw new ToolError(`There is no other drawing before or after frame ${at} to compare with.`);
-      const ghosts: Parameters<typeof addOnionGhosts>[1] = [];
-      for (const [span, tint] of [[before, BEFORE], [after, AFTER]] as const) {
-        if (!span) continue;
-        const image = await adapter.groups.storyboard.renderLayers(ctx.docId, [span.layerId], SHEET_SIZE);
-        if (!image) throw new ToolError('The onion skin could not be rendered. The GPU canvas may not be ready.');
-        ghosts.push({ image, tint });
+      const docOnion = timeline.onionSkin;
+      const prevCount = Math.max(
+        0,
+        Math.min(MAX_ONION_SIDE, (args.previousFrames as number | undefined) ?? docOnion?.prevFrames ?? 1)
+      );
+      const nextCount = Math.max(
+        0,
+        Math.min(MAX_ONION_SIDE, (args.nextFrames as number | undefined) ?? docOnion?.nextFrames ?? 1)
+      );
+      const prevTint = docOnion?.prevTint || '#00bcd4';
+      const nextTint = docOnion?.nextTint || '#ec4899';
+      const opacity = typeof docOnion?.opacity === 'number' && Number.isFinite(docOnion.opacity)
+        ? Math.max(0.05, Math.min(1, docOnion.opacity))
+        : 0.35;
+
+      const onionTl: AnimationTimeline = {
+        ...view,
+        currentFrame: at,
+        isPlaying: false,
+        mainTrackHidden: false,
+        onionSkin: {
+          enabled: true,
+          prevFrames: prevCount,
+          nextFrames: nextCount,
+          prevTint,
+          nextTint,
+          opacity,
+        },
+      };
+      const found = getOnionSkinFrames(onionTl, valid);
+      if (found.length === 0) {
+        throw new ToolError(`There is no other drawing before or after frame ${at} to compare with.`);
       }
+
+      const ghosts: Parameters<typeof addOnionGhosts>[1] = [];
+      const prevStarts: number[] = [];
+      const nextStarts: number[] = [];
+      for (const ghost of found) {
+        const spanStart = getCelSpanAtFrame(view, ghost.frame, valid)?.startFrame ?? ghost.frame;
+        if (ghost.direction === 'prev') prevStarts.push(spanStart);
+        else nextStarts.push(spanStart);
+        const image = await adapter.groups.storyboard.renderLayers(ctx.docId, [ghost.layerId], SHEET_SIZE);
+        if (!image) throw new ToolError('The onion skin could not be rendered. The GPU canvas may not be ready.');
+        ghosts.push({
+          image,
+          tint: parseHexTint(ghost.tint, ghost.direction === 'prev' ? BEFORE : AFTER),
+          opacity: ghost.opacity,
+        });
+      }
+      prevStarts.sort((a, b) => a - b);
+      nextStarts.sort((a, b) => a - b);
       const picture = addOnionGhosts(await render(at, SHEET_SIZE), ghosts);
-      const described = [
-        before ? `frame ${before.startFrame} (before) in red` : null,
-        after ? `frame ${after.startFrame} (after) in blue` : null,
+      const parts = [
+        prevStarts.length > 0 ? `previous frame(s) ${prevStarts.join(', ')} (tinted ${prevTint})` : null,
+        nextStarts.length > 0 ? `next frame(s) ${nextStarts.join(', ')} (tinted ${nextTint})` : null,
       ].filter(Boolean).join(' and ');
-      return imageResult(picture, `Frame ${at} with ${described}.`, {
-        frame: at, before: before?.startFrame ?? null, after: after?.startFrame ?? null,
+      return imageResult(picture, `Frame ${at} with ${parts} at opacity ${opacity}.`, {
+        frame: at,
+        before: prevStarts.length > 0 ? prevStarts[prevStarts.length - 1] : null,
+        after: nextStarts.length > 0 ? nextStarts[0] : null,
+        previousFrames: prevStarts,
+        nextFrames: nextStarts,
+        prevTint,
+        nextTint,
+        opacity,
       });
     }
 
@@ -392,6 +608,3 @@ const animationPreview: McpTool = {
 };
 
 export const storyboardTools: McpTool[] = [storyboardCreate, animationPreview];
-
-export const storyboardGuide =
-  'STORYBOARD: When asked for a storyboard, animatic or shot list, work in Aniframe. Read the brief, choose the shots, and call storyboard_create once with every panel and its camera, action and dialogue: in a drawing canvas for a page, in an animation for a timed animatic. Then draw rough pencil thumbnails panel by panel on the returned layerIds, inside each picture rectangle, in small passes, judging each from the reply; for an animatic check timing and continuity with animation_preview.';

@@ -4,10 +4,19 @@ import { useI18n } from '../i18n';
 import type { LayerItem } from '../types/editor';
 import type { AnimationCelSpan } from '../utils/animationEngine';
 
+import type { CelThumbSize } from './AnimationTrackRows';
+
+const STRIP_CARD_SIZE: Record<CelThumbSize, { card: string; thumb: string }> = {
+  small: { card: 'w-28 h-10', thumb: 'w-10 h-7' },
+  medium: { card: 'w-36 h-14', thumb: 'w-14 h-10' },
+  large: { card: 'w-48 h-20', thumb: 'w-24 h-16' },
+};
+
 interface AnimationDrawingStripProps {
   spans: AnimationCelSpan[];
   layersById: ReadonlyMap<string, LayerItem>;
   activeStart?: number;
+  thumbSize?: CelThumbSize;
   onChoose: (frame: number) => void;
   onAdd: () => void;
   onContextMenu: (event: React.MouseEvent, span: AnimationCelSpan) => void;
@@ -16,10 +25,11 @@ interface AnimationDrawingStripProps {
 // One sheet per exposure, not per frame or per layer. Reused drawings can have different timing.
 // Memoised: a playhead step within one drawing leaves the strip as it is.
 export const AnimationDrawingStrip = memo(function AnimationDrawingStrip({
-  spans, layersById, activeStart, onChoose, onAdd, onContextMenu,
+  spans, layersById, activeStart, thumbSize = 'medium', onChoose, onAdd, onContextMenu,
 }: AnimationDrawingStripProps) {
   const { t } = useI18n();
   const current = useRef<HTMLButtonElement>(null);
+  const sizing = STRIP_CARD_SIZE[thumbSize];
 
   useEffect(() => {
     current.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -66,13 +76,13 @@ export const AnimationDrawingStrip = memo(function AnimationDrawingStrip({
               const next = e.currentTarget.parentElement?.children[nextIndex];
               if (next instanceof HTMLElement) next.focus();
             }}
-            className={`flex w-36 h-14 shrink-0 items-center gap-2 px-1.5 text-left cursor-pointer rounded-ui-sm border ${
+            className={`flex ${sizing.card} shrink-0 items-center gap-2 px-1.5 text-left cursor-pointer rounded-ui-sm border ${
               selected
                 ? 'bg-ui-accent-subtle border-ui-accent text-ui-accent'
                 : 'bg-ui-panel border-ui-subtle text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
-            <span className="ui-layer-thumb-checker flex items-center justify-center w-14 h-10 shrink-0 rounded-ui-xs overflow-hidden">
+            <span className={`ui-layer-thumb-checker flex items-center justify-center ${sizing.thumb} shrink-0 rounded-ui-xs overflow-hidden`}>
               {layer?.thumbnailUrl ? (
                 <img src={layer.thumbnailUrl} alt="" draggable={false} className="object-contain w-full h-full" />
               ) : (

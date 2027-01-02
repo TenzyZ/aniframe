@@ -909,6 +909,87 @@ pub fn commit_new_vector_layer(
     }
 }
 
+/// What may change in the same undo step as the strokes: the timing, and how strongly layers show.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VectorStep {
+    pub timeline: Option<TimelineStep>,
+    pub opacities: Vec<LayerOpacity>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TimelineStep {
+    pub before: Value,
+    pub after: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerOpacity {
+    pub layer_id: LayerId,
+    pub opacity: f32,
+}
+
+/// `commit_vector_edit`, or with `new_layer` `commit_new_vector_layer`, with `with` joined to the
+/// same undo step. Nothing changes when any part is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn commit_vector_step(
+    doc: &mut Document,
+    layer_id: &str,
+    new_layer: Option<(LayerNodeMeta, Option<usize>)>,
+    edit: VectorEdit,
+    label: &str,
+    record_history: bool,
+    with: VectorStep,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<VectorCommitResult, String> {
+    let joined = with.timeline.is_some() || !with.opacities.is_empty();
+    if joined {
+        // Only new strokes are sure to record a step for the rest to join.
+        if edit.add.is_empty() || !record_history {
+            return Err("Timing and opacity are only changed together with new strokes. Nothing was changed.".to_string());
+        }
+        if with.timeline.as_ref().is_some_and(|t| !t.after.is_object()) {
+            return Err("The new timeline is not valid. Nothing was changed.".to_string());
+        }
+        for LayerOpacity { layer_id, opacity } in &with.opacities {
+            let layer = doc.layer(layer_id).ok_or_else(|| format!("Layer not found: {layer_id}. Nothing was changed."))?;
+            if layer.meta.locked {
+                return Err(format!("\"{}\" is locked. Nothing was changed.", layer.meta.name));
+            }
+            if !(0.0..=1.0).contains(opacity) {
+                return Err("Opacity must be between 0 and 1. Nothing was changed.".to_string());
+            }
+        }
+    }
+    let result = match new_layer {
+        Some((layer, at)) => commit_new_vector_layer(doc, layer, at, edit, label, scratch)?,
+        None => commit_vector_edit(doc, layer_id, edit, label, record_history, scratch)?,
+    };
+    if !joined {
+        return Ok(result);
+    }
+    for LayerOpacity { layer_id, opacity } in &with.opacities {
+        if let Some(layer) = doc.layer_mut(layer_id) {
+            layer.meta.opacity = *opacity;
+        }
+    }
+    let after_layers = metas(doc);
+    let entry = doc.history.entries_mut().last_mut().expect("new strokes recorded a step");
+    if let Some(tree) = entry.layer_tree_delta.as_mut() {
+        tree.after_layers = after_layers;
+    }
+    if let Some(timing) = with.timeline {
+        entry.meta.action_type = "animation".into();
+        entry.document_state_delta = Some(serde_json::json!({
+            "beforeAnimationTimeline": timing.before,
+            "afterAnimationTimeline": timing.after.clone(),
+        }));
+        doc.animation_timeline = Some(timing.after);
+    }
+    Ok(result)
+}
+
 /// Moves every knot and handle through `map`; widths follow the change in size.
 fn mapped_strokes(strokes: &VectorStrokes, map: &impl Fn([f64; 2]) -> [f64; 2]) -> VectorStrokes {
     let origin = map([0.0, 0.0]);

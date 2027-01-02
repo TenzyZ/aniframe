@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { encodeRgbaToPngDataUrl } from './abrPng';
 import {
   HI_TIP_SIZE,
   buildCachedPng,
@@ -226,21 +227,281 @@ export function fitInkMaskToTip(mask: InkMask, size: number = HI_TIP_SIZE): Uint
   return out;
 }
 
+/**
+ * Crops a coloured RGBA image to its non-empty content, centres it in a square with a small
+ * margin, and resamples it in premultiplied RGBA to `size`×`size` while keeping original RGB
+ * colours. For fully opaque captures on a uniform paper background (e.g. flattened white canvas),
+ * exterior paper pixels are stripped via border flood-fill without punching out interior highlights.
+ * Returns `null` when nothing remains after removing uniform paper / empty alpha.
+ */
+export function fitColorRgbaToTip(
+  rgba: ArrayLike<number>,
+  width: number,
+  height: number,
+  size: number = HI_TIP_SIZE
+): Uint8ClampedArray | null {
+  if (width <= 0 || height <= 0 || size <= 0) return null;
+  const n = width * height;
+  if (rgba.length < n * 4) return null;
+
+  let fullyOpaque = true;
+  for (let i = 0; i < n; i++) {
+    if (rgba[i * 4 + 3] < 250) {
+      fullyOpaque = false;
+      break;
+    }
+  }
+
+  const work = new Uint8ClampedArray(n * 4);
+  if (!fullyOpaque) {
+    for (let i = 0; i < n * 4; i++) {
+      work[i] = rgba[i];
+    }
+  } else {
+    const borderR: number[] = [];
+    const borderG: number[] = [];
+    const borderB: number[] = [];
+    const pushBorder = (x: number, y: number) => {
+      const o = (y * width + x) * 4;
+      borderR.push(rgba[o]);
+      borderG.push(rgba[o + 1]);
+      borderB.push(rgba[o + 2]);
+    };
+    for (let x = 0; x < width; x++) {
+      pushBorder(x, 0);
+      if (height > 1) pushBorder(x, height - 1);
+    }
+    for (let y = 1; y < height - 1; y++) {
+      pushBorder(0, y);
+      if (width > 1) pushBorder(width - 1, y);
+    }
+    borderR.sort((a, b) => a - b);
+    borderG.sort((a, b) => a - b);
+    borderB.sort((a, b) => a - b);
+    const mid = borderR.length >> 1;
+    const bgR = borderR[mid] ?? 255;
+    const bgG = borderG[mid] ?? 255;
+    const bgB = borderB[mid] ?? 255;
+
+    const colorDist = (idx: number): number => {
+      const o = idx * 4;
+      return Math.max(
+        Math.abs(rgba[o] - bgR),
+        Math.abs(rgba[o + 1] - bgG),
+        Math.abs(rgba[o + 2] - bgB)
+      );
+    };
+
+    let matchingBorder = 0;
+    for (let i = 0; i < borderR.length; i++) {
+      const d = Math.max(
+        Math.abs(borderR[i] - bgR),
+        Math.abs(borderG[i] - bgG),
+        Math.abs(borderB[i] - bgB)
+      );
+      if (d <= 18) matchingBorder++;
+    }
+    const hasUniformPaper = borderR.length > 0 && matchingBorder / borderR.length >= 0.6;
+
+    if (!hasUniformPaper) {
+      for (let i = 0; i < n; i++) {
+        const o = i * 4;
+        work[o] = rgba[o];
+        work[o + 1] = rgba[o + 1];
+        work[o + 2] = rgba[o + 2];
+        work[o + 3] = 255;
+      }
+    } else {
+      const exterior = new Uint8Array(n);
+      const queue = new Int32Array(n);
+      let head = 0;
+      let tail = 0;
+      const seed = (x: number, y: number) => {
+        const idx = y * width + x;
+        if (exterior[idx] === 0 && colorDist(idx) <= 12) {
+          exterior[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+      for (let x = 0; x < width; x++) {
+        seed(x, 0);
+        if (height > 1) seed(x, height - 1);
+      }
+      for (let y = 1; y < height - 1; y++) {
+        seed(0, y);
+        if (width > 1) seed(width - 1, y);
+      }
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % width;
+        const y = (idx - x) / width;
+        if (x > 0) seed(x - 1, y);
+        if (x + 1 < width) seed(x + 1, y);
+        if (y > 0) seed(x, y - 1);
+        if (y + 1 < height) seed(x, y + 1);
+      }
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const idx = y * width + x;
+          if (exterior[idx]) continue;
+          const o = idx * 4;
+          const adjExterior =
+            (x > 0 && exterior[idx - 1] === 1) ||
+            (x + 1 < width && exterior[idx + 1] === 1) ||
+            (y > 0 && exterior[idx - width] === 1) ||
+            (y + 1 < height && exterior[idx + width] === 1);
+          const dist = colorDist(idx);
+          if (adjExterior && dist < 48) {
+            const a = clamp01((dist - 6) / 42);
+            if (a > 0.01) {
+              const inv = 1 / a;
+              work[o] = Math.max(0, Math.min(255, Math.round((rgba[o] - bgR * (1 - a)) * inv)));
+              work[o + 1] = Math.max(0, Math.min(255, Math.round((rgba[o + 1] - bgG * (1 - a)) * inv)));
+              work[o + 2] = Math.max(0, Math.min(255, Math.round((rgba[o + 2] - bgB * (1 - a)) * inv)));
+              work[o + 3] = Math.round(a * 255);
+            }
+          } else {
+            work[o] = rgba[o];
+            work[o + 1] = rgba[o + 1];
+            work[o + 2] = rgba[o + 2];
+            work[o + 3] = 255;
+          }
+        }
+      }
+    }
+  }
+
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (work[(y * width + x) * 4 + 3] > 4) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null;
+
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  const side = Math.max(bw, bh);
+  const margin = Math.max(1, Math.round(side * 0.04));
+  const box = side + margin * 2;
+  const originX = minX + bw / 2 - box / 2;
+  const originY = minY + bh / 2 - box / 2;
+  const scale = box / size;
+  const out = new Uint8ClampedArray(size * size * 4);
+
+  const samplePremul = (sx: number, sy: number, dst: [number, number, number, number]): void => {
+    const ix = Math.floor(sx);
+    const iy = Math.floor(sy);
+    if (ix < 0 || iy < 0 || ix >= width || iy >= height) {
+      dst[0] = 0;
+      dst[1] = 0;
+      dst[2] = 0;
+      dst[3] = 0;
+      return;
+    }
+    const o = (iy * width + ix) * 4;
+    const a = work[o + 3] / 255;
+    dst[0] = (work[o] / 255) * a;
+    dst[1] = (work[o + 1] / 255) * a;
+    dst[2] = (work[o + 2] / 255) * a;
+    dst[3] = a;
+  };
+
+  const p00: [number, number, number, number] = [0, 0, 0, 0];
+  const p10: [number, number, number, number] = [0, 0, 0, 0];
+  const p01: [number, number, number, number] = [0, 0, 0, 0];
+  const p11: [number, number, number, number] = [0, 0, 0, 0];
+  const tap: [number, number, number, number] = [0, 0, 0, 0];
+
+  const taps = scale > 1 ? Math.min(8, Math.ceil(scale)) : 1;
+  const invTapsSq = 1 / (taps * taps);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let pr = 0;
+      let pg = 0;
+      let pb = 0;
+      let pa = 0;
+      if (taps === 1) {
+        const sx = originX + (x + 0.5) * scale;
+        const sy = originY + (y + 0.5) * scale;
+        const x0 = Math.floor(sx - 0.5);
+        const y0 = Math.floor(sy - 0.5);
+        const tx = sx - 0.5 - x0;
+        const ty = sy - 0.5 - y0;
+        samplePremul(x0, y0, p00);
+        samplePremul(x0 + 1, y0, p10);
+        samplePremul(x0, y0 + 1, p01);
+        samplePremul(x0 + 1, y0 + 1, p11);
+        const w00 = (1 - tx) * (1 - ty);
+        const w10 = tx * (1 - ty);
+        const w01 = (1 - tx) * ty;
+        const w11 = tx * ty;
+        pr = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+        pg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+        pb = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+        pa = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+      } else {
+        for (let ty = 0; ty < taps; ty++) {
+          for (let tx = 0; tx < taps; tx++) {
+            samplePremul(
+              originX + (x + (tx + 0.5) / taps) * scale,
+              originY + (y + (ty + 0.5) / taps) * scale,
+              tap
+            );
+            pr += tap[0];
+            pg += tap[1];
+            pb += tap[2];
+            pa += tap[3];
+          }
+        }
+        pr *= invTapsSq;
+        pg *= invTapsSq;
+        pb *= invTapsSq;
+        pa *= invTapsSq;
+      }
+
+      const o = (y * size + x) * 4;
+      const a = Math.round(clamp01(pa) * 255);
+      if (a > 0 && pa > 1e-6) {
+        const inv = 255 / pa;
+        out[o] = Math.max(0, Math.min(255, Math.round(pr * inv)));
+        out[o + 1] = Math.max(0, Math.min(255, Math.round(pg * inv)));
+        out[o + 2] = Math.max(0, Math.min(255, Math.round(pb * inv)));
+        out[o + 3] = a;
+      }
+    }
+  }
+  return out;
+}
+
 // ============================================================================
 // DOM helpers (PNG encode / decode)
 // ============================================================================
 
 function tipRgbaToDataUrl(rgba: Uint8ClampedArray, size: number): string {
-  if (typeof document === 'undefined') return '';
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-  const img = ctx.createImageData(size, size);
-  img.data.set(rgba);
-  ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const img = ctx.createImageData(size, size);
+      img.data.set(rgba);
+      ctx.putImageData(img, 0, 0);
+      return canvas.toDataURL('image/png');
+    }
+  }
+  return encodeRgbaToPngDataUrl(rgba, size, size);
 }
 
 /** Builds a tip PNG (data URL) from raw RGBA pixels, or `null` when there is no ink in them. */
@@ -248,9 +509,11 @@ export function createTipFromRgba(
   rgba: ArrayLike<number>,
   width: number,
   height: number,
-  options: { invert?: boolean } = {}
+  options: { invert?: boolean; preserveColor?: boolean } = {}
 ): string | null {
-  const fitted = fitInkMaskToTip(rgbaToInkMask(rgba, width, height, options));
+  const fitted = options.preserveColor
+    ? fitColorRgbaToTip(rgba, width, height)
+    : fitInkMaskToTip(rgbaToInkMask(rgba, width, height, options));
   if (!fitted) return null;
   return tipRgbaToDataUrl(fitted, HI_TIP_SIZE) || null;
 }
@@ -286,10 +549,10 @@ export function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement>
   });
 }
 
-/** Converts any picture (PNG with alpha, JPEG scan, photo) into an ink-mask tip PNG. */
+/** Converts any picture (PNG with alpha, JPEG scan, photo) into a tip PNG (ink mask or colour stamp). */
 export async function createTipFromImageDataUrl(
   dataUrl: string,
-  options: { invert?: boolean } = {}
+  options: { invert?: boolean; preserveColor?: boolean } = {}
 ): Promise<string | null> {
   const img = await loadImageFromDataUrl(dataUrl);
   const px = readImageRgba(img);
@@ -344,6 +607,7 @@ export interface UserBrushTip {
   dataUrl: string;
   source: 'import' | 'canvas';
   createdAt: number;
+  isColor?: boolean;
 }
 
 const USER_TIPS_STORAGE_KEY = 'aniframe:userBrushTips';
@@ -365,6 +629,7 @@ function sanitizeUserTips(raw: unknown): UserBrushTip[] {
       dataUrl: rec.dataUrl,
       source: rec.source === 'canvas' ? 'canvas' : 'import',
       createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
+      ...(rec.isColor === true ? { isColor: true } : {}),
     });
   }
   return out.slice(0, MAX_USER_TIPS);
@@ -410,9 +675,17 @@ function commitUserTips(next: UserBrushTip[]): boolean {
  * Adds a tip to the library (newest first). Returns the stored tip, or `null` if storage is full.
  * When the library is at capacity the oldest tip is dropped.
  */
-export function addUserTip(input: { name: string; dataUrl: string; source: UserBrushTip['source'] }): UserBrushTip | null {
+export function addUserTip(input: {
+  name: string;
+  dataUrl: string;
+  source: UserBrushTip['source'];
+  isColor?: boolean;
+}): UserBrushTip | null {
   const existing = getUserTips();
-  const duplicate = existing.find((tip) => tip.dataUrl === input.dataUrl);
+  const wantColor = Boolean(input.isColor);
+  const duplicate = existing.find(
+    (tip) => tip.dataUrl === input.dataUrl && Boolean(tip.isColor) === wantColor
+  );
   if (duplicate) return duplicate;
   const tip: UserBrushTip = {
     id: `tip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
@@ -420,6 +693,7 @@ export function addUserTip(input: { name: string; dataUrl: string; source: UserB
     dataUrl: input.dataUrl,
     source: input.source,
     createdAt: Date.now(),
+    ...(wantColor ? { isColor: true } : {}),
   };
   return commitUserTips([tip, ...existing].slice(0, MAX_USER_TIPS)) ? tip : null;
 }

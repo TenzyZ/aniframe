@@ -933,7 +933,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               <span className="text-xs font-medium text-ui-primary">
                                 {t('Worldwide P2P (Room Code)')}
                               </span>
-                              <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-ui-xs bg-ui-success/15 text-ui-success border border-ui-success/30 leading-none">
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-ui-xs bg-ui-success/15 text-ui-success border border-ui-success/30 leading-none">
                                 {t('Recommended')}
                               </span>
                             </div>

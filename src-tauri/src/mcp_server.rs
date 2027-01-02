@@ -59,11 +59,13 @@ const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 pub(crate) const MAX_BODY_BYTES: usize = 12 * 1024 * 1024;
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
 pub const CALL_DEADLINE: Duration = Duration::from_secs(30);
-const MAX_HTTP_IN_FLIGHT: usize = 4;
+/// Up to 4 calls may be in flight at once; edits still commit one after another in the interface.
+pub const MAX_PARALLEL_CALLS: usize = 4;
+const MAX_HTTP_IN_FLIGHT: usize = 8;
 /// Several agents can share the permanent connection, so their calls queue for this long.
 const LINK_QUEUE_DEADLINE: Duration = Duration::from_secs(20);
 const MAX_LINK_IN_FLIGHT: usize = 16;
-const MAX_TOOLS: usize = 96;
+const MAX_TOOLS: usize = 128;
 const MAX_TOOL_NAME: usize = 64;
 const MAX_TOOL_DESCRIPTION: usize = 8 * 1024;
 const MAX_CATALOG_BYTES: usize = 512 * 1024;
@@ -132,6 +134,7 @@ pub trait McpEvents: Send + Sync {
 
 struct Pending {
     name: String,
+    /// Upper wait bound while queued, reset to `claimed_at + call_deadline` once claimed.
     deadline: Instant,
     claimed: bool,
     draws: u32,
@@ -151,6 +154,7 @@ struct Session {
     call_deadline: Duration,
     mcp_session: Mutex<Option<String>>,
     pending: Mutex<HashMap<String, Pending>>,
+    claim_waiters: Mutex<HashMap<String, oneshot::Sender<Instant>>>,
     call_slot: Arc<Semaphore>,
     http_slots: Arc<Semaphore>,
     revoked: AtomicBool,
@@ -163,6 +167,7 @@ impl Session {
     fn revoke(&self) {
         self.revoked.store(true, Ordering::Release);
         self.pending.lock().clear();
+        self.claim_waiters.lock().clear();
         *self.mcp_session.lock() = None;
         if let Some(path) = &self.link_file {
             crate::mcp_link::withdraw(path, &self.id);
@@ -349,7 +354,8 @@ async fn open_session(
         call_deadline,
         mcp_session: Mutex::new(None),
         pending: Mutex::new(HashMap::new()),
-        call_slot: Arc::new(Semaphore::new(1)),
+        claim_waiters: Mutex::new(HashMap::new()),
+        call_slot: Arc::new(Semaphore::new(MAX_PARALLEL_CALLS)),
         http_slots: Arc::new(Semaphore::new(http_in_flight)),
         revoked: AtomicBool::new(false),
         shutdown: Mutex::new(Some(shutdown_tx)),
@@ -442,13 +448,27 @@ pub fn claim(session_id: &str, request_id: &str) -> bool {
     let Some(s) = live_session(session_id) else {
         return false;
     };
-    let mut pending = s.pending.lock();
-    match pending.get_mut(request_id) {
-        Some(p) if !p.claimed && Instant::now() < p.deadline => {
-            p.claimed = true;
-            true
+    let run_deadline = {
+        let mut pending = s.pending.lock();
+        let now = Instant::now();
+        match pending.get_mut(request_id) {
+            Some(p) if !p.claimed && now < p.deadline => {
+                p.claimed = true;
+                // Count execution time from claim so waiting behind earlier queued calls cannot eat it.
+                let deadline = now + s.call_deadline;
+                p.deadline = deadline;
+                Some(deadline)
+            }
+            _ => None,
         }
-        _ => false,
+    };
+    if let Some(deadline) = run_deadline {
+        if let Some(tx) = s.claim_waiters.lock().remove(request_id) {
+            let _ = tx.send(deadline);
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -514,6 +534,7 @@ pub fn respond(session_id: &str, request_id: &str, result: Value) -> Result<(), 
         .lock()
         .remove(request_id)
         .ok_or("The request expired or was already answered")?;
+    s.claim_waiters.lock().remove(request_id);
     match sanitize_result(result) {
         Ok(r) => {
             let _ = pending.tx.send(r);
@@ -847,13 +868,17 @@ const PURPOSE: &str =
      in-betweens or an animation, or to look at, change or export what is open in Aniframe, even \
      if they do not name Aniframe.";
 const WORKFLOW: &str =
-    "Start with canvas_state, then read aniframe_guide, and call canvas_new if needsCanvas \
-     (drawing for a still, animation for motion, loops or keyframes). Edit with the latest \
-     expectedRevision. Every action answers with a picture of its result: look at it before the \
-     next action, work in small passes and fix what is wrong first. canvas_preview is for another \
-     place or a closer look. Never retry a write blindly: read canvas_state first. For the canvas \
-     work itself use only these tools, not desktop automation or drawing scripts. Reading the \
-     user's project notes and storyboard files with other tools is fine.";
+    "Call canvas_state once, then aniframe_guide, and read the guide topic for your task before \
+     the first edit; call canvas_new if needsCanvas (drawing for a still, animation for motion, \
+     loops or keyframes). Every edit answers with a picture and the new revision: look at the \
+     picture, correct what is wrong, then go on. You do not need canvas_state or canvas_preview \
+     after an edit. Draw the 5 to 12 lines of one part in one call with look both, which shows \
+     them enlarged and on the whole canvas. Draw it yourself: never copy a picture or parts of \
+     it into the drawing. Sketch on its own layer first, ink it with ink_over, then colour \
+     inside it with regions_find and regions_fill without changing the sketch. You have 4 \
+     cursors: send edits of different layers together in one batch_edit with cursor 1 to 4. If a \
+     reply says the document changed, use the revision it gives. Use only these tools for the \
+     canvas work, not desktop automation or drawing scripts.";
 /// How a one-time grant behaves. The permanent connection's helper says its own.
 const GRANT: &str = "Access covers only the canvas the artist allowed; if it has ended, ask them \
     to allow access again.";
@@ -909,12 +934,13 @@ struct ForgetOnDrop {
 impl Drop for ForgetOnDrop {
     fn drop(&mut self) {
         self.session.pending.lock().remove(&self.request_id);
+        self.session.claim_waiters.lock().remove(&self.request_id);
     }
 }
 
 /// Runs one `{name, arguments}` call through the interface. `Err` is a JSON-RPC code and message
-/// for a call that cannot be made; a tool that ran and failed is an `Ok` with `isError`. Calls
-/// run one at a time: with `queue`, wait that long for the one before to finish.
+/// for a call that cannot be made; a tool that ran and failed is an `Ok` with `isError`. Up to
+/// `MAX_PARALLEL_CALLS` calls may be in flight; with `queue`, a fifth waits for a slot.
 async fn call_tool(
     s: &Arc<Session>,
     params: Option<&Value>,
@@ -958,17 +984,21 @@ async fn call_tool(
     let Ok(request_id) = random_hex(16) else {
         return Err((-32603, "Internal error".into()));
     };
-    let (tx, rx) = oneshot::channel();
+    let (tx, mut rx) = oneshot::channel();
+    let (claimed_tx, mut claimed_rx) = oneshot::channel();
+    // Upper bound while waiting behind up to three earlier calls in the interface queue.
+    let wait_deadline = Instant::now() + s.call_deadline * (MAX_PARALLEL_CALLS as u32);
     s.pending.lock().insert(
         request_id.clone(),
         Pending {
             name: name.to_string(),
-            deadline: Instant::now() + s.call_deadline,
+            deadline: wait_deadline,
             claimed: false,
             draws: 0,
             tx,
         },
     );
+    s.claim_waiters.lock().insert(request_id.clone(), claimed_tx);
     // If the client disconnects, this handler is dropped: forget the call so it cannot be
     // claimed or draw afterwards.
     let _forget = ForgetOnDrop {
@@ -985,12 +1015,26 @@ async fn call_tool(
     };
     if s.revoked.load(Ordering::Acquire) || s.events.request(&event).is_err() {
         s.pending.lock().remove(&request_id);
+        s.claim_waiters.lock().remove(&request_id);
         return Ok(tool_error("Aniframe is not available to handle this call."));
     }
-    Ok(match tokio::time::timeout(s.call_deadline, rx).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => tool_error("Agent access was turned off in Aniframe."),
-        Err(_) => {
+    let outcome = tokio::select! {
+        res = &mut rx => Some(res),
+        claimed = &mut claimed_rx => match claimed {
+            Ok(run_deadline) => tokio::time::timeout_at(
+                tokio::time::Instant::from_std(run_deadline),
+                &mut rx,
+            )
+            .await
+            .ok(),
+            Err(_) => Some(rx.await),
+        },
+        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wait_deadline)) => None,
+    };
+    Ok(match outcome {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => tool_error("Agent access was turned off in Aniframe."),
+        None => {
             let was_claimed = s
                 .pending
                 .lock()
@@ -1036,6 +1080,9 @@ pub struct WireStroke {
     /// A brush preset, as the interface sends it for the artist's own strokes.
     #[serde(default)]
     pub brush: Option<Box<NativeBrushConfig>>,
+    /// The ink pen: a solid line with a crisp edge.
+    #[serde(default)]
+    pub ink: bool,
 }
 
 /// The image of a brush tip that strokes refer to by `key`, as base64 PNG.
@@ -1098,6 +1145,7 @@ pub fn convert_strokes(strokes: Vec<WireStroke>) -> Result<Vec<AgentStroke>, Str
                 flow: f32_of(s.flow.unwrap_or(1.0), "flow")?,
                 grain: f32_of(s.grain.unwrap_or(0.0), "grain")?,
                 brush: s.brush,
+                ink: s.ink,
             })
         })
         .collect()
@@ -1229,6 +1277,7 @@ pub async fn mcp_draw_strokes(
     layer_id: String,
     strokes: Vec<WireStroke>,
     tips: Option<Vec<WireTip>>,
+    drafts: Option<Vec<(String, String)>>,
 ) -> Result<McpDrawResult, String> {
     require_main(&window)?;
     let strokes = convert_strokes(strokes)?;
@@ -1242,6 +1291,7 @@ pub async fn mcp_draw_strokes(
             &layer_id,
             strokes,
             &mut tips,
+            drafts.unwrap_or_default(),
         )
     })
     .await

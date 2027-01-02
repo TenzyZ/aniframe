@@ -11,6 +11,7 @@ import { ToolError, textResult, type McpTool, type McpToolContext } from '../mcp
 import { encodeRgbaPng } from '../pngEncode';
 import { guardCommit, requireIdle } from './commitGuard';
 import { decodePicture, pngResult, putIntoDrawing, rectSchema, type PictureFit } from './raster';
+import { composeContactSheet, gridLayout, type RgbaImage } from '../../../utils/contactSheet';
 
 /** What `reference_view` shows a whole picture at, unless the agent asks for more. */
 const VIEW_SIZE = 1024;
@@ -26,6 +27,29 @@ export function requireShared({ options }: McpToolContext): void {
   }
 }
 
+/** Pictures an agent pinned itself, and who holds them already. Gone when Aniframe closes. */
+const ownPins = new Map<string, { src: string; owners: Set<string> }>();
+const ownerOf = ({ ctx }: McpToolContext) => ctx.clientId || ctx.sessionId;
+
+export function rememberOwnPin(id: string, src: string): void {
+  ownPins.set(id, { src, owners: new Set() });
+}
+
+/** The agent sent these very bytes and the artist allowed them, so it may look at this item. */
+export function grantOwnPin(tool: McpToolContext, id: string): void {
+  ownPins.get(id)?.owners.add(ownerOf(tool));
+}
+
+/** `reference_view` alone: sharing, or the caller's own pin while the artist has not changed it. */
+function requireLook(tool: McpToolContext, id: string): void {
+  const pin = ownPins.get(id);
+  if (pin?.owners.has(ownerOf(tool))) {
+    const src = useSubViewStore.getState().items.find((item) => item.id === id)?.src;
+    if (!src || src === pin.src) return;
+  }
+  requireShared(tool);
+}
+
 function findReference(id: string) {
   const found = useSubViewStore.getState().items.find((item) => item.id === id);
   if (!found) throw new ToolError(`There is no reference "${id}". Call reference_list.`);
@@ -33,8 +57,8 @@ function findReference(id: string) {
 }
 
 /** The named picture, waiting for it to load from storage. */
-async function storedReference(tool: McpToolContext) {
-  requireShared(tool);
+async function storedReference(tool: McpToolContext, gate: () => void = () => requireShared(tool)) {
+  gate();
   const id = tool.args.id as string;
   let item = findReference(id);
   if (!item.src) {
@@ -44,7 +68,7 @@ async function storedReference(tool: McpToolContext) {
   if (!item.src) {
     throw new ToolError(`The picture "${item.name}" is no longer stored. Ask the artist to open it in References again.`);
   }
-  requireShared(tool);
+  gate();
   return item;
 }
 
@@ -66,11 +90,89 @@ function cropPicture(picture: Rgba, crop: Rect | undefined): Rgba {
 }
 
 /** The pixels of the named picture, or of `args.crop` of it, at its own size. */
-export async function readReference(tool: McpToolContext) {
-  const item = await storedReference(tool);
+export async function readReference(tool: McpToolContext, gate: () => void = () => requireShared(tool)) {
+  const item = await storedReference(tool, gate);
   const picture = cropPicture(await decodePicture(tool, fileBytes(item.src), 'original'), tool.args.crop as Rect | undefined);
-  requireShared(tool);
+  gate();
   return { item, picture };
+}
+
+/** The picture over white at a new size, each pixel the mean of the pixels it covers. */
+function resample(image: RgbaImage, width: number, height: number): Rgba {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const top = Math.floor((y * image.height) / height);
+    const bottom = Math.max(top + 1, Math.floor(((y + 1) * image.height) / height));
+    for (let x = 0; x < width; x++) {
+      const left = Math.floor((x * image.width) / width);
+      const right = Math.max(left + 1, Math.floor(((x + 1) * image.width) / width));
+      const sums = [0, 0, 0];
+      for (let row = top; row < bottom; row++) {
+        for (let column = left; column < right; column++) {
+          const at = (row * image.width + column) * 4;
+          const alpha = image.rgba[at + 3] / 255;
+          for (let c = 0; c < 3; c++) sums[c] += image.rgba[at + c] * alpha + 255 * (1 - alpha);
+        }
+      }
+      const count = (bottom - top) * (right - left);
+      rgba.set([sums[0] / count, sums[1] / count, sums[2] / count, 255], (y * width + x) * 4);
+    }
+  }
+  return { width, height, rgba };
+}
+
+/** The reference left, the drawing right, at one height, so proportions can be compared. */
+async function besideDrawing(tool: McpToolContext, name: string, picture: Rgba, gate: () => void) {
+  const { args, ctx, adapter, snapshot, options } = tool;
+  const { crop } = args.beside as { crop?: Rect };
+  const area = crop ?? { x: 0, y: 0, width: snapshot.width, height: snapshot.height };
+  if (area.x + area.width > snapshot.width || area.y + area.height > snapshot.height) {
+    throw new ToolError(`beside.crop must lie inside the ${snapshot.width}x${snapshot.height} document.`);
+  }
+  const maxSize = (args.maxSize as number | undefined) ?? 1536;
+  // Rendering ends a stroke in progress.
+  await requireIdle(adapter, options);
+  tool.readSnapshot();
+  const drawing = await adapter.renderPreview(ctx.docId, maxSize, { crop });
+  if (!drawing) throw new ToolError('The drawing could not be rendered. The GPU canvas may not be ready.');
+  tool.readSnapshot();
+  gate();
+
+  const aspects = [picture.width / picture.height, area.width / area.height];
+  // Two tiles, the gaps and the number under each fit inside maxSize.
+  const height = Math.max(1, Math.floor(Math.min((maxSize - 18) / 2 / Math.max(...aspects), maxSize - 28, Math.max(picture.height, area.height))));
+  const widths = aspects.map((aspect) => Math.max(1, Math.round(height * aspect)));
+  const tile = Math.max(...widths);
+  const tiles = [picture, drawing].map((image, side) => {
+    const shown = resample(image, widths[side], height);
+    const rgba = new Uint8ClampedArray(tile * height * 4);
+    const left = Math.floor((tile - shown.width) / 2);
+    for (let row = 0; row < height; row++) {
+      rgba.set(shown.rgba.subarray(row * shown.width * 4, (row + 1) * shown.width * 4), (row * tile + left) * 4);
+    }
+    return { image: { width: tile, height, rgba }, label: `${side + 1}` };
+  });
+  const layout = gridLayout(2, 1, tile, height, Math.max(tile, height), Number.MAX_SAFE_INTEGER);
+  const gap = (layout.width - 2 * tile) / 3;
+  const sheet = composeContactSheet(layout, tiles);
+  const referenceCrop = args.crop as Rect | undefined;
+  const sides = [referenceCrop ?? { x: 0, y: 0 }, area].map((origin, side) => ({
+    x: gap + side * (tile + gap) + Math.floor((tile - widths[side]) / 2),
+    y: gap,
+    width: widths[side],
+    height,
+    scale: height / (side === 0 ? picture.height : area.height),
+    originX: origin.x,
+    originY: origin.y,
+  }));
+  const [left, right] = sides;
+  const mapping = (side: typeof left) =>
+    `(sheet - (${side.x}, ${side.y})) / ${Number(side.scale.toFixed(4))} + (${side.originX}, ${side.originY})`;
+  return pngResult(
+    { width: sheet.width, height: sheet.height, rgba: new Uint8ClampedArray(sheet.rgba.buffer) },
+    `1, left: "${name}". 2, right: the drawing. Reference pixel = ${mapping(left)}. Document pixel = ${mapping(right)}.`,
+    { reference: left, drawing: right, width: sheet.width, height: sheet.height }
+  );
 }
 
 /** A file to import: the stored one, or a PNG of a crop or of vector art, which the importers cannot read. */
@@ -166,14 +268,21 @@ export const referenceTools: McpTool[] = [
     name: 'reference_view',
     title: 'Look at a reference',
     description:
-      'See a reference picture. crop, in its own pixels, shows that part at full size; otherwise the picture is shrunk to maxSize (default 1024).',
+      'See a reference picture. crop, in its own pixels, shows that part at full size; otherwise the picture is shrunk to maxSize (default 1024). beside: one sheet with it and the drawing (beside.crop) at equal height.',
     schema: objectSchema(
-      { id: referenceId, crop: rectSchema, maxSize: { type: 'integer', minimum: 64, maximum: 4096 } },
+      {
+        id: referenceId,
+        crop: rectSchema,
+        maxSize: { type: 'integer', minimum: 64, maximum: 4096 },
+        beside: objectSchema({ crop: rectSchema }),
+      },
       ['id']
     ),
     kind: 'read',
     async run(tool) {
-      const { item, picture } = await readReference(tool);
+      const gate = () => requireLook(tool, tool.args.id as string);
+      const { item, picture } = await readReference(tool, gate);
+      if (tool.args.beside) return besideDrawing(tool, item.name, picture, gate);
       const maxSize = (tool.args.maxSize as number | undefined) ?? (tool.args.crop === undefined ? VIEW_SIZE : 4096);
       const image = shrinkRgba(picture, maxSize);
       return pngResult(image, `"${item.name}", ${image.width}x${image.height}.`, {
@@ -227,7 +336,7 @@ export const referenceTools: McpTool[] = [
     name: 'reference_place',
     title: 'Use a reference',
     description:
-      "Put a reference picture on a new layer (as layer), into the drawing at a frame (as cel), or over the canvas as the tracing guide, which is never saved (as guide). crop is in the picture's own pixels.",
+      "Lay a reference over the canvas as a tracing guide (as guide, never saved), or put it on a layer or cel. layer and cel: Needs the artist's permission to copy pictures.",
     schema: objectSchema(
       {
         expectedRevision: revision,
@@ -252,6 +361,3 @@ export const referenceTools: McpTool[] = [
     },
   },
 ];
-
-export const referenceGuide =
-  "REFERENCES: while the artist shares the References panel, reference_list, reference_view and reference_color show what is in it and reference_place brings a picture into the work. The panel itself is the artist's.";

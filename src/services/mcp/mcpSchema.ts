@@ -84,7 +84,7 @@ export const coordinate: JsonSchema = {
 };
 
 /** How an action tool shows its result. Added to every one of them by the catalog. */
-export const LOOK_SCHEMA: JsonSchema = { type: 'string', enum: ['auto', 'wide', 'none'] };
+export const LOOK_SCHEMA: JsonSchema = { type: 'string', enum: ['auto', 'wide', 'both'] };
 
 export const hexColor: JsonSchema = {
   type: 'string',
@@ -156,19 +156,22 @@ export const region: JsonSchema = {
         type: 'string',
         enum: ['rectangle', 'polygon', 'magic_wand', 'layer_pixels'],
         description:
-          'rectangle: x, y, width, height. polygon: points. magic_wand: pixels like the one at x, y. layer_pixels: everything painted on the layer.',
+          'rectangle (x,y,width,height), polygon (points), magic_wand (x,y), layer_pixels.',
       },
       x: coordinate,
       y: coordinate,
       width: { type: 'number', minimum: 1, maximum: MCP_LIMITS.maxCoordinate },
       height: { type: 'number', minimum: 1, maximum: MCP_LIMITS.maxCoordinate },
       points: compactPolygonPoints(3),
-      tolerance: { type: 'integer', minimum: 0, maximum: 255, description: 'magic_wand only. Defaults to 32.' },
-      contiguous: { type: 'boolean', description: 'magic_wand only: just the connected area. Defaults to true.' },
-      allLayers: { type: 'boolean', description: 'magic_wand only: read every visible layer. Defaults to false.' },
-      expand: { type: 'integer', minimum: -256, maximum: 256, description: 'Grow (or shrink) the area, in pixels.' },
-      feather: { type: 'number', minimum: 0, maximum: 256, description: 'Soften the edge, in pixels.' },
-      invert: { type: 'boolean', description: 'Use everything outside the area instead.' },
+      tolerance: { type: 'integer', minimum: 0, maximum: 255, description: 'Wand (default 32).' },
+      contiguous: { type: 'boolean', description: 'Wand: connected only (default true).' },
+      closeGap: { type: 'integer', minimum: 0, maximum: 20, description: 'Wand: close gaps (px).' },
+      allLayers: { type: 'boolean', description: 'Wand: all visible layers.' },
+      boundaryLayerId: { ...layerId, description: 'Wand: edge layer or folder.' },
+      reference: { type: 'boolean', description: 'Wand: visible Reference edges.' },
+      expand: { type: 'integer', minimum: -256, maximum: 256, description: 'Grow/shrink (px).' },
+      feather: { type: 'number', minimum: 0, maximum: 256, description: 'Edge blur (px).' },
+      invert: { type: 'boolean', description: 'Outside the area.' },
     },
     ['shape']
   ),

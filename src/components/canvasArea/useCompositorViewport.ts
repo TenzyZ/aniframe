@@ -23,7 +23,8 @@ import {
   subscribeNativeDeviceRecovered,
   subscribeNativeDiagnostics,
 } from '../../utils/nativeEngineBridge';
-import { useDocumentStore, useUiStore } from '../../stores';
+import { useDocumentStore, useInspectStore, useUiStore } from '../../stores';
+import { inspectDisplay } from '../../stores/useInspectStore';
 import { getEffectivePhysicalDpr, INTERFACE_SCALE_APPLIED_EVENT, isWebKitGtkRuntime } from '../../utils/interfaceScale';
 import { nativeGpuApiName } from '../../utils/nativeGpuApi';
 import {
@@ -128,6 +129,8 @@ export function useCompositorViewport({
   }, []);
 
   const appearance = useUiStore((s) => s.appSettings.appearance);
+  const pixelFilter = useInspectStore((s) => s.pixels);
+  const greenBacking = useInspectStore((s) => s.backing);
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
 
   // Track latest native DX12 diagnostics for PerformanceSettingsTab & InfoPanel telemetry
@@ -238,7 +241,7 @@ export function useCompositorViewport({
       valueCheckEnabled: Boolean(valueCheckEnabled),
       showPixelGrid: true,
       onionSkinFrames: nativeOnionSkinFrames,
-      celVisibilityOverrides,
+      ...inspectDisplay({ pixels: pixelFilter, backing: greenBacking }, layers, celVisibilityOverrides),
       autoCreateCelForFrame,
       layerStackCaching: perfConfig.layerStackCaching,
       renderScale,
@@ -261,6 +264,9 @@ export function useCompositorViewport({
     perfConfig.viewportResolutionScale,
     rawDpr,
     appearance,
+    pixelFilter,
+    greenBacking,
+    validLayerIds,
     dimensions.width,
     dimensions.height,
   ]);

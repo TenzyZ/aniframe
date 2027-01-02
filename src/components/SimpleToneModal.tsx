@@ -150,7 +150,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               <div className="w-[120px] h-[120px] rounded-ui-sm border border-ui-default bg-white overflow-hidden flex items-center justify-center">
                 <ToneSwatch request={previewRequest} className="w-full h-full block" />
               </div>
-              <span className="text-[9px] text-ui-muted font-ui-mono tabular-nums mt-1">
+              <span className="text-[10px] text-ui-muted font-ui-mono tabular-nums mt-1">
                 {frequency}L · {density}%
               </span>
             </div>
@@ -187,7 +187,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
                   onChange={(e) => setAngle(parseInt(e.target.value, 10))}
                   className="w-full"
                 />
-                <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums mt-0.5">
+                <div className="flex items-center justify-between text-[10px] text-ui-muted font-ui-mono tabular-nums mt-0.5">
                   {ANGLE_PRESETS.map((p) => (
                     <button
                       key={p}
@@ -234,7 +234,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               onChange={(e) => setDensity(parseInt(e.target.value, 10))}
               className="w-full mb-1.5"
             />
-            <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums">
+            <div className="flex items-center justify-between text-[10px] text-ui-muted font-ui-mono tabular-nums">
               {DENSITY_PRESETS.map((p) => (
                 <button
                   key={p}
@@ -280,7 +280,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               onChange={(e) => setFrequency(parseFloat(e.target.value))}
               className="w-full mb-1.5"
             />
-            <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums">
+            <div className="flex items-center justify-between text-[10px] text-ui-muted font-ui-mono tabular-nums">
               {FREQUENCY_PRESETS.map((p) => (
                 <button
                   key={p}

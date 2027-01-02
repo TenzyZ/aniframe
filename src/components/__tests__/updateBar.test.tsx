@@ -2,6 +2,8 @@ import { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadEvent } from '@tauri-apps/plugin-updater';
+import { AboutModal } from '../AboutModal';
+import { UpdateModal } from '../UpdateModal';
 import { WelcomeScreen } from '../WelcomeScreen';
 import { updaterService } from '../../services/updaterService';
 import { useDocumentStore } from '../../stores/useDocumentStore';
@@ -322,6 +324,62 @@ describe('Home screen update bar', () => {
     expect(bar()?.getAttribute('role')).toBe('status');
     expect(bar()?.textContent).toContain('Aniframe v1.1.0 is ready');
     expect(button().textContent).toBe('Download update');
+  });
+
+  it('shows the full feed notes beside Download update before installation', async () => {
+    const items = Array.from({ length: 24 }, (_, index) => '- Feature ' + index);
+    mockCheck.mockResolvedValueOnce({
+      version: '1.0.1',
+      currentVersion: '1.0.0',
+      body: ['### Drawing', ...items, '### Fixes', '- Keep unsaved artwork'].join('\r\n'),
+      downloadAndInstall: mockDownload,
+      close: async () => {},
+    });
+    await render();
+    await findUpdate();
+
+    expect(button().textContent).toBe('Download update');
+    expect(bar()?.textContent).toContain("What's New in v1.0.1");
+    expect(walk(bar()!, (el) => el.tagName === 'LI')).toHaveLength(25);
+    expect(bar()?.textContent).toContain('Keep unsaved artwork');
+    expect(mockDownload).not.toHaveBeenCalled();
+  });
+
+  it('keeps pending notes visible from About through the update dialog without checking twice', async () => {
+    await findUpdate();
+    const close = vi.fn();
+    await act(async () => {
+      useUpdaterStore.setState({ releaseNotes: '- New drawing tools' });
+      root!.render(<AboutModal isOpen onClose={close} />);
+    });
+    expect(container.textContent).toContain("What's New in v1.1.0");
+    expect(container.textContent).toContain('New drawing tools');
+    const open = walk(container, (el) => el.tagName === 'BUTTON' && el.textContent === 'Download update')[0];
+    await act(async () => open.click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(mockCheck).toHaveBeenCalledOnce();
+    await act(async () => root!.render(<UpdateModal hasActiveCollabSession={false} />));
+    expect(container.textContent).toContain('New drawing tools');
+    expect(container.textContent).toContain('Download update');
+    expect(mockDownload).not.toHaveBeenCalled();
+  });
+
+  it('renders plain notes as text and omits empty notes', async () => {
+    await render();
+    await findUpdate();
+    expect(bar()?.textContent).not.toContain("What's New");
+    act(() => useUpdaterStore.setState({ releaseNotes: '<b>Light Table</b>' }));
+    expect(bar()?.textContent).toContain('<b>Light Table</b>');
+    expect(walk(bar()!, (el) => el.tagName === 'B')).toHaveLength(0);
+  });
+
+  it('renders structured feed notes as inert text, including markup and URLs', async () => {
+    await render();
+    await findUpdate();
+    const item = '<b>Drawing</b> [Guide](https://example.org/)';
+    act(() => useUpdaterStore.setState({ releaseNotes: '### Tools\n- ' + item }));
+    expect(bar()?.textContent).toContain(item);
+    expect(walk(bar()!, (el) => ['A', 'B'].includes(el.tagName))).toHaveLength(0);
   });
 
   it('opens the window and downloads at once when nothing is unsaved', async () => {

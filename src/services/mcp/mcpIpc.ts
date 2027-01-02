@@ -81,6 +81,8 @@ export interface McpStroke {
   flow?: number;
   /** Round brush only: how much it catches on the paper, like graphite. */
   grain?: number;
+  /** The ink pen: `size × pressure` wide, solid, with a crisp edge. */
+  ink?: boolean;
   /** A brush preset in the native format the artist's own strokes use. */
   brush?: Record<string, unknown>;
 }
@@ -163,6 +165,8 @@ export async function mcpDrawStrokes(params: {
   layerId: string;
   strokes: McpStroke[];
   tips?: McpBrushTip[];
+  /** Live drafts the commit takes the place of, `[peer, stroke]`. */
+  drafts?: Array<[string, string]>;
 }): Promise<{ modified: boolean }> {
   requireDesktop();
   const invoke = await getInvoke();
@@ -171,7 +175,9 @@ export async function mcpDrawStrokes(params: {
 }
 
 /** Commits one or more paint steps as a single history entry, or nothing. Only valid during a claimed request. */
-export async function mcpPaintTransaction(transaction: PaintTransaction): Promise<PaintReceipt> {
+export async function mcpPaintTransaction(
+  transaction: PaintTransaction & { drafts?: Array<[string, string]> }
+): Promise<PaintReceipt> {
   requireDesktop();
   const invoke = await getInvoke();
   return invoke<PaintReceipt>('mcp_paint_transaction', { transaction });

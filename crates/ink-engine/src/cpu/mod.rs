@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod grain;
+pub mod ink;
 pub mod present;
 pub mod preview;
 pub mod selection;

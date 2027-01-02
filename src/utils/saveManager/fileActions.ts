@@ -1,13 +1,16 @@
 import { buildLayerTree } from '../layerTree';
 import { recoveryService } from '../../services/recoveryService';
-import { persistedAnimationTimeline } from '../animationEngine';
+import { buildCelVisibilityOverrides, persistedAnimationTimeline } from '../animationEngine';
 import { buildAniframeXmpMetadata, sanitizeWorkTimeMs } from '../artworkTimeTracker';
 import {
   exportNativeDocumentImage,
   exportNativeDocumentImageToPath,
+  flattenNativeDocument,
   saveNativeInkDocument,
   syncNativeDocumentMeta,
 } from '../nativeEngineBridge';
+import { uiStoreActions } from '../../stores';
+import { findPsdUnsupportedItems } from './psdExport';
 import {
   ExportImageOptions,
   ExportImageResult,
@@ -131,12 +134,61 @@ export async function exportImage(
   };
 }
 
+export interface SerializeDocumentOptions {
+  /** For PSD/PSB: append a hidden top "Flattened look" layer with the composited canvas. */
+  includeFlattenedLook?: boolean;
+}
+
+type PsdSaveDecision =
+  | { action: 'psd'; includeFlattenedLook: boolean }
+  | { action: 'ink' }
+  | { action: 'cancel' };
+
+/** What the artist already agreed to lose in a document's PSD, so saving again does not ask again. */
+const acceptedPsdLoss = new Map<string, { lost: string; includeFlattenedLook: boolean }>();
+
+/** Asks before a PSD drops something. `resave` writes the same file again, as Ctrl+S does. */
+async function promptPsdUnsupportedDialog(data: SaveDocumentData, resave = false): Promise<PsdSaveDecision> {
+  const unsupported = findPsdUnsupportedItems(data.layers, {
+    name: data.name,
+    animated: Boolean(data.animationTimeline),
+  });
+  // The Reference mark only guides fills. Losing it alone changes nothing anyone can see.
+  if (unsupported.every((item) => item.property === 'reference-layer')) {
+    return { action: 'psd', includeFlattenedLook: false };
+  }
+  const lost = JSON.stringify(unsupported.map((item) => [item.layerId, item.property]));
+  const accepted = data.tabId ? acceptedPsdLoss.get(data.tabId) : undefined;
+  if (resave && accepted?.lost === lost) {
+    return { action: 'psd', includeFlattenedLook: accepted.includeFlattenedLook };
+  }
+  const detailLines = unsupported.map((item) => `• ${item.layerName} — ${t(item.label)}`);
+  const choice = await uiStoreActions.chooseDialog({
+    variant: 'alert',
+    title: t('Some Aniframe features are not kept in PSD'),
+    message: t('PSD does not support these layer properties. Your open document will not be changed:'),
+    detail: detailLines.join('\n'),
+    choices: [
+      { id: 'ink', label: t('Save as .ink'), tone: 'primary' },
+      { id: 'psd-flattened', label: t('Save a flattened look too') },
+      { id: 'psd', label: t('Save PSD anyway') },
+      { id: 'cancel', label: t('Cancel') },
+    ],
+  });
+  if (choice === 'ink') return { action: 'ink' };
+  if (choice !== 'psd-flattened' && choice !== 'psd') return { action: 'cancel' };
+  const includeFlattenedLook = choice === 'psd-flattened';
+  if (data.tabId) acceptedPsdLoss.set(data.tabId, { lost, includeFlattenedLook });
+  return { action: 'psd', includeFlattenedLook };
+}
+
 /**
  * Serializes the document according to the requested file extension with ZERO DOM `<canvas>` backing stores.
  */
 export async function serializeDocument(
   data: SaveDocumentData,
-  extension: string
+  extension: string,
+  options?: SerializeDocumentOptions
 ): Promise<{
   data: Blob | ArrayBuffer;
   rawBytes?: Uint8Array;
@@ -145,11 +197,34 @@ export async function serializeDocument(
 }> {
   const ext = extension.toLowerCase();
 
-  // 1. PSD/PSB format with full folder hierarchy, blend modes, clipping, alphaLock, and masks (zero-canvas)
+  // 1. PSD/PSB format with full folder hierarchy, adjustments, effects, blend modes, clipping, alphaLock, and masks (zero-canvas)
   if (ext === '.psd' || ext === '.psb') {
     const tree = buildLayerTree(data.layers);
     const { buildPsdLayerTree } = await import('./psdExport');
-    const children = await buildPsdLayerTree(tree, data.tabId ?? null);
+    const timeline = data.animationTimeline;
+    const shown = timeline ? buildCelVisibilityOverrides(timeline, timeline.currentFrame) : {};
+    const children = await buildPsdLayerTree(tree, data.tabId ?? null, shown);
+    if (options?.includeFlattenedLook) {
+      const flat = await flattenNativeDocument(data.tabId ?? null, { celVisibilityOverrides: shown });
+      if (flat && flat.width > 0 && flat.height > 0) {
+        // ag-psd stores children bottom-to-top, so appending puts "Flattened look" at the very top.
+        children.push({
+          name: 'Flattened look',
+          hidden: true,
+          opacity: 1,
+          blendMode: 'normal',
+          left: 0,
+          top: 0,
+          right: flat.width,
+          bottom: flat.height,
+          imageData: {
+            data: flat.rgba,
+            width: flat.width,
+            height: flat.height,
+          },
+        });
+      }
+    }
     const dpi = data.dimensions.dpi || 300;
     const workTimeMs = sanitizeWorkTimeMs(data.workTimeMs);
     const { writePsd } = await import('ag-psd');
@@ -361,9 +436,23 @@ export async function promptSaveAs(
           if (directBytes !== null) {
             bytesWritten = directBytes;
           } else {
+            let includeFlattenedLook = false;
+            if (normalized.extension === '.psd' || normalized.extension === '.psb') {
+              const decision = await promptPsdUnsupportedDialog(data);
+              if (decision.action === 'cancel') {
+                throw new Error('Save canceled');
+              }
+              if (decision.action === 'ink') {
+                return promptSaveAs(data, PRIMARY_PROJECT_EXTENSION, fallbackToDownload, {
+                  initialDir: picked.directory || getParentDirectory(chosenPath) || options?.initialDir,
+                });
+              }
+              includeFlattenedLook = decision.includeFlattenedLook;
+            }
             const serialized = await serializeDocument(
               { ...data, name: normalized.stem },
-              normalized.extension
+              normalized.extension,
+              { includeFlattenedLook }
             );
             const rawBytes = await toRawBytes(serialized);
             bytesWritten = rawBytes.byteLength;
@@ -401,9 +490,21 @@ export async function promptSaveAs(
   }
 
   if (fallbackToDownload) {
+    let includeFlattenedLook = false;
+    if (resolvedDefaultExt === '.psd' || resolvedDefaultExt === '.psb') {
+      const decision = await promptPsdUnsupportedDialog(data);
+      if (decision.action === 'cancel') {
+        throw new Error('Save canceled');
+      }
+      if (decision.action === 'ink') {
+        return promptSaveAs(data, PRIMARY_PROJECT_EXTENSION, fallbackToDownload, options);
+      }
+      includeFlattenedLook = decision.includeFlattenedLook;
+    }
     const serialized = await serializeDocument(
       { ...data, name: cleanStem },
-      resolvedDefaultExt
+      resolvedDefaultExt,
+      { includeFlattenedLook }
     );
     downloadFile(serialized.data, suggestedName, serialized.mimeType);
 
@@ -428,7 +529,12 @@ export async function promptSaveAs(
 export async function saveToExistingHandle(
   data: SaveDocumentData,
   fileInfo: SavedFileInfo
-): Promise<{ size: number; previewDataUrl?: string }> {
+): Promise<{
+  size: number;
+  previewDataUrl?: string;
+  /** Set when the artist chose another file instead: the document belongs to that one now. */
+  savedAs?: SavedFileInfo;
+}> {
   const hasNativePath = Boolean(
     isTauriDesktopEnv() && fileInfo.path && fileInfo.path.trim().length > 0
   );
@@ -469,7 +575,28 @@ export async function saveToExistingHandle(
     return { size: directBytes };
   }
 
-  const serialized = await serializeDocument({ ...data, name: cleanStem }, targetExt);
+  let includeFlattenedLook = false;
+  if (targetExt === '.psd' || targetExt === '.psb') {
+    const decision = await promptPsdUnsupportedDialog(data, true);
+    if (decision.action === 'cancel') {
+      throw new Error('Save canceled');
+    }
+    if (decision.action === 'ink') {
+      const savedInk = await promptSaveAs(data, PRIMARY_PROJECT_EXTENSION, true, {
+        initialDir: getParentDirectory(fileInfo.path),
+      });
+      return {
+        size: savedInk.size ?? 0,
+        previewDataUrl: savedInk.previewDataUrl,
+        savedAs: savedInk,
+      };
+    }
+    includeFlattenedLook = decision.includeFlattenedLook;
+  }
+
+  const serialized = await serializeDocument({ ...data, name: cleanStem }, targetExt, {
+    includeFlattenedLook,
+  });
   const { invoke } = await import('@tauri-apps/api/core');
   const bytes = await toRawBytes(serialized);
   await invoke<number>('write_allowed_file_binary', bytes, {

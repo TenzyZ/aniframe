@@ -5,12 +5,13 @@
 import type { LayerItem } from '../../types/editor';
 import type { Scene3DAdapter, Scene3DModel } from '../../services/mcp/tools/scene3d';
 import { syncNativeLayers } from '../../utils/nativeEngineBridge';
-import { toolStoreActions, uiStoreActions, useDocumentStore, useUiStore, workspaceStoreActions } from '../../stores';
+import { toolStoreActions, uiStoreActions, useDocumentStore, useUiStore, useWorkspaceStore, workspaceStoreActions } from '../../stores';
 import { scene3DBridge, use3DStore } from '../../stores/use3DStore';
 import { studio3DBridge, studio3DStoreActions, useStudio3DStore } from '../../stores/useStudio3DStore';
 import { fitWithin, orbitFrom, orbitPosition } from '../../utils/scene3dMath';
 import { buildStudio3DRenderLayer, studio3DSnapshotSize } from '../../utils/studio3DLayer';
 import { getBuiltinStudio3DModel } from '../../utils/studio3DTypes';
+import { findFloatingPanelLocation, findPanelLocation } from '../../utils/workspacePresets';
 import type { AdapterKit } from './adapterKit';
 
 /** Waits of about 16 ms: enough for the view to start, well inside the call's 30 s. */
@@ -202,14 +203,14 @@ export function createScene3DAdapter(kit: AdapterKit): Scene3DAdapter {
 
     async studioApply(docId, change) {
       ensureActive(docId);
-      if (change.openPanel) {
+      if (change.openPanel === true) {
         workspaceStoreActions.focusOrOpenPanel('studio-3d');
         await waitFor(() => Boolean(studio3DBridge.capture), 'The 3D studio panel did not open.');
       }
       const actions = studio3DStoreActions;
       const source = (id: string) => (getBuiltinStudio3DModel(id) ? 'builtin' : 'custom');
       actions.asOneHistoryStep(() => {
-        const { lightingPreset, addModel, item, light, ambient, blackAndWhite, material, camera, grid } = change;
+        const { lightingPreset, addModel, item, light, ambient, blackAndWhite, rimIntensity, material, camera, grid } = change;
         if (lightingPreset) actions.applyLightingPreset(lightingPreset);
         if (addModel) actions.addModelToScene(source(addModel), addModel);
         if (item) {
@@ -236,6 +237,7 @@ export function createScene3DAdapter(kit: AdapterKit): Scene3DAdapter {
         if (blackAndWhite !== undefined) actions.updateGrading({ bwMode: blackAndWhite });
         if (material?.preset) actions.applyMaterialPreset(material.preset);
         if (material && Object.keys(material.patch).length > 0) actions.updateMaterial(material.patch);
+        if (rimIntensity !== undefined) actions.updateRim({ intensity: rimIntensity });
         if (camera) {
           const { preset, yaw, pitch, distance, target, fov, projection, zoom } = camera;
           if (preset) actions.applyCameraPreset(preset);
@@ -261,7 +263,15 @@ export function createScene3DAdapter(kit: AdapterKit): Scene3DAdapter {
         }
         if (grid !== undefined) actions.setShowGrid(grid);
       });
-      await settle();
+      if (change.openPanel === false) {
+        const layout = useWorkspaceStore.getState().layout;
+        if (findPanelLocation(layout, 'studio-3d') || findFloatingPanelLocation(layout, 'studio-3d')) {
+          workspaceStoreActions.togglePanelVisibility('studio-3d');
+        }
+        await waitFor(() => !studio3DBridge.capture, 'The 3D studio panel did not close.');
+      } else {
+        await settle();
+      }
     },
 
     async studioCapture(docId, maxSize) {

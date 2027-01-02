@@ -391,7 +391,7 @@ export function useLayerClipboard(ctx: LayerManagerContext) {
         }
       }
 
-      insertNewLayerItem(newId, layerName, 'normal', 1, '', undefined, insertTarget);
+      insertNewLayerItem(newId, layerName, 'normal', 1, '', { isPicture: true }, insertTarget);
       setActiveLayerId(newId);
       return { id: newId, name: layerName };
     },

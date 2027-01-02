@@ -82,6 +82,7 @@ describe('Rotating Brush Cursor & "This brush rotates" Setting', () => {
     // 3. Pen presets: fixed pens stay non-rotating; directional pens auto-rotate with 0° offset
     expect(BUILTIN_BRUSHES.filter((b) => b.category === 'pen').map((b) => b.id)).toEqual([
       'g-pen',
+      'solid-ink',
       'real-g-pen',
       'textured-pen',
       'rough-pen',

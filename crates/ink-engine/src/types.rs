@@ -534,13 +534,24 @@ impl Default for InteractionPolicy {
     }
 }
 
+/// Input backend identifiers carried in [`NativeInputSample::backend`].
+pub const INPUT_BACKEND_WINTAB: u8 = 1;
+pub const INPUT_BACKEND_WININK: u8 = 2;
+pub const INPUT_BACKEND_MOUSE: u8 = 3;
+pub const INPUT_BACKEND_TOUCH: u8 = 4;
+/// Second-view drawing samples: `phys_x`/`phys_y` carry document pixels directly and
+/// `tilt_x`/`tilt_y`/`twist` are already transformed into document space.
+pub const INPUT_BACKEND_SECOND_VIEW: u8 = 5;
+
 /// High-frequency tablet/pen sample pushed directly into the lock-free `rtrb` ring buffer
 /// from `src-tauri/src/tablet_input.rs` (zero JSON, zero IPC).
 #[derive(Debug, Clone, Copy)]
 pub struct NativeInputSample {
-    /// Sub-pixel physical X coordinate relative to the top-level window client origin.
+    /// Sub-pixel physical X coordinate relative to the top-level window client origin
+    /// (or document-space X when `backend == INPUT_BACKEND_SECOND_VIEW`).
     pub phys_x: f32,
-    /// Sub-pixel physical Y coordinate relative to the top-level window client origin.
+    /// Sub-pixel physical Y coordinate relative to the top-level window client origin
+    /// (or document-space Y when `backend == INPUT_BACKEND_SECOND_VIEW`).
     pub phys_y: f32,
     /// Normalized pen pressure in `0.0..=1.0`.
     pub pressure: f32,
@@ -556,7 +567,8 @@ pub struct NativeInputSample {
     pub buttons: u16,
     /// Phase: 0=hover, 1=down, 2=move/drag, 3=up, 4=leave.
     pub phase: u8,
-    /// Backend: 1=wintab, 2=windows-ink, 3=mouse, 4=touch.
+    /// Backend: `INPUT_BACKEND_WINTAB` (1), `INPUT_BACKEND_WININK` (2),
+    /// `INPUT_BACKEND_MOUSE` (3), `INPUT_BACKEND_TOUCH` (4), or `INPUT_BACKEND_SECOND_VIEW` (5).
     pub backend: u8,
 }
 

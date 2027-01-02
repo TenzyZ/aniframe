@@ -120,7 +120,7 @@ describe('track tools', () => {
   it('fits the tool list in a model context, with a label for each new tool', () => {
     const tools = buildMcpToolDefinitions('link');
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['track_create', 'track_update', 'track_delete']));
-    expect(JSON.stringify(tools).length).toBeLessThan(105_000);
+    expect(JSON.stringify(tools).length).toBeLessThan(122_000);
     for (const name of ['track_create', 'track_update', 'track_delete']) expect(cursorActions[name], name).toBeTruthy();
   });
 
@@ -131,7 +131,7 @@ describe('track tools', () => {
     await ok(call('cel_duplicate', { frame: 0, track: 'track-2' }));
     expect(adapter.duplicateCel).toHaveBeenLastCalledWith('doc-1', 0, 'track-2');
     await ok(call('cel_delete', { frame: 1, track: 'track-2' }));
-    expect(adapter.deleteCel).toHaveBeenLastCalledWith('doc-1', 0, 'track-2');
+    expect(adapter.deleteCel).toHaveBeenLastCalledWith('doc-1', 0, 'track-2', true);
   });
 
   it('says which track has no drawing, and refuses a track that does not exist', async () => {

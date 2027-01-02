@@ -4,6 +4,7 @@ import type { LayerItem } from '../../types/editor';
 const bridge = vi.hoisted(() => ({
   addNativeLayer: vi.fn(async (..._args: unknown[]) => ({})),
   addNativeLayerMask: vi.fn(async (..._args: unknown[]) => ({})),
+  addNativeLayerMaskFromLayer: vi.fn(async (..._args: unknown[]) => ({})),
   ingestNativeDirtyRect: vi.fn(async (_params: { x: number; y: number; width: number; height: number; bytes: Uint8Array }) => ({})),
   nativeGetHistory: vi.fn(async () => ({ index: 3, entries: [0, 1, 2, 3].map((i) => ({ id: `e${i}` })) })),
   getHistorySnapshotEntries: (snap: { entries: Array<{ id: string }> } | null) => snap?.entries ?? [],
@@ -74,6 +75,14 @@ describe('layer effects adapter', () => {
     const write = bridge.ingestNativeDirtyRect.mock.calls[0][0];
     expect(write).toMatchObject({ width: 4, height: 2, isMask: true, recordHistory: true });
     expect([...write.bytes]).toEqual([255, 255, 0, 0, 255, 255, 0, 0]);
+    expect(layersRef.current[0].hasMask).toBe(true);
+  });
+
+  it('adds a mask from another layer in one native step (works on folders)', async () => {
+    const folder = { id: 'flats', name: 'Flats', type: 'folder', parentId: null } as LayerItem;
+    const { kit, layersRef } = fakeKit([folder, ink]);
+    await createLayerEffectsAdapter(kit).addMask('doc-1', 'flats', null, 'ink');
+    expect(bridge.addNativeLayerMaskFromLayer).toHaveBeenCalledWith('doc-1', 'flats', 'ink', true);
     expect(layersRef.current[0].hasMask).toBe(true);
   });
 

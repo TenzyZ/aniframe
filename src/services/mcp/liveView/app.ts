@@ -23,7 +23,7 @@ const SWATCH_SIZE = 40;
 const PICK_AREA = 64;
 const MAX_FRAMES = 6;
 
-const sizeOf = (call: LiveViewCall) => (call.look === 'wide' ? WIDE_SIZE : AUTO_SIZE);
+const sizeOf = (call: LiveViewCall) => (call.look === 'auto' ? AUTO_SIZE : WIDE_SIZE);
 
 /**
  * A view that needs nothing from before the action. No picture is returned if access ended, or

@@ -1,4 +1,5 @@
 import React from 'react';
+import { UpdateNotes } from './UpdateNotes';
 import { ArrowDownToLine } from 'lucide-react';
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 import { updaterService } from '../services/updaterService';
@@ -10,6 +11,7 @@ export const UpdateBar: React.FC<{ hasActiveCollabSession: boolean }> = ({ hasAc
   const { t } = useI18n();
   const status = useUpdaterStore((s) => s.status);
   const availableVersion = useUpdaterStore((s) => s.availableVersion);
+  const notes = useUpdaterStore((s) => s.releaseNotes);
   const progressPercent = useUpdaterStore((s) => s.progressPercent);
   const errorMessage = useUpdaterStore((s) => s.errorMessage);
 
@@ -39,6 +41,7 @@ export const UpdateBar: React.FC<{ hasActiveCollabSession: boolean }> = ({ hasAc
         <ArrowDownToLine className="size-4 shrink-0" />
         {status === 'error' ? t('Try again') : t('Download update')}
       </button>
+      {status === 'available' && notes?.trim() && <UpdateNotes version={availableVersion} notes={notes} />}
     </div>
   );
 };

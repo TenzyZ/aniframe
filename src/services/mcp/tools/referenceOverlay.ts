@@ -68,6 +68,3 @@ export const referenceOverlayTools: McpTool[] = [
     },
   },
 ];
-
-export const referenceOverlayGuide =
-  'TRACING: guide_set lays a reference over the canvas for tracing and alignment. It never appears in saves or exports. full_preview guide true shows it to you; canvas_preview does not.';

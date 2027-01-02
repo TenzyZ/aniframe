@@ -26,6 +26,10 @@ fn a_stroke_on_an_empty_frame_never_lands_in_another_tracks_drawing() {
     let mut hidden = timeline("eyes");
     hidden["tracks"][1]["hidden"] = true.into();
     assert!(drawing_of_another_track(Some(&hidden), "face"));
+    // A drawing on no frame still belongs to its track.
+    let mut spare = timeline("mouth");
+    spare["unassignedCels"] = serde_json::json!(["spare"]);
+    assert!(drawing_of_another_track(Some(&spare), "spare"));
     let one_track = serde_json::json!({ "cels": { "0": "face" } });
     assert!(!drawing_of_another_track(Some(&one_track), "face"));
     assert!(!drawing_of_another_track(None, "face"));

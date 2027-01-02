@@ -17,6 +17,7 @@ import {
   createDefaultAnimationTimeline,
   editAnimationTrack,
   findTrackOfLayer,
+  followInk,
   getActiveTrackId,
   getCelSpanAtFrame,
   getTimelineCelIds,
@@ -28,11 +29,15 @@ import {
   persistedAnimationTimeline,
   putTrackView,
   removeCelSpanAtFrame,
+  removeDrawingFromTimeline,
   setActiveTrack,
   setFrameCel,
+  shouldOfferAssignLayersToFrames,
   trackView,
+  unassignCelSpan,
 } from './utils/animationEngine';
 import { screenToCanvas } from './utils/canvasUtils';
+import { registerLibraryDocumentBridge } from './utils/libraryDocumentBridge';
 import { createDefaultPageFrame } from './utils/frameEngine';
 import { AutoAction, AutoActionExecutionContext, executeAutoAction } from './utils/autoActionEngine';
 import { globalTimelapseManager, TimelapseLiveCaptureContext } from './utils/timelapseEngine';
@@ -100,6 +105,7 @@ import {
 import { GlobalShortcutListener } from './components/GlobalShortcutListener';
 import { ModalHost } from './components/ModalHost';
 import { AppShell } from './components/AppShell';
+import { AssignLayersToFramesModal } from './components/AssignLayersToFramesModal';
 import { notifySplashAppReady, reportSplashProgress } from './utils/splashBridge';
 import { t, tc } from './i18n';
 
@@ -110,6 +116,14 @@ function cloneAnimationTimelineForHistory(
   return {
     ...timeline,
     cels: { ...timeline.cels },
+    ...(timeline.unassignedCels && { unassignedCels: [...timeline.unassignedCels] }),
+    ...(timeline.tracks && {
+      tracks: timeline.tracks.map((tr) => ({
+        ...tr,
+        cels: { ...tr.cels },
+        ...(tr.unassignedCels && { unassignedCels: [...tr.unassignedCels] }),
+      })),
+    }),
     onionSkin: { ...timeline.onionSkin },
     isPlaying: false,
   };
@@ -125,8 +139,9 @@ function analyzeAnimationTimelineDiff(
   if (!before || !after) return { changed: false, label: '' };
 
   const drawings = (tl: AnimationTimeline) =>
-    JSON.stringify([tl.cels, tl.tracks, tl.mainTrackName, tl.mainTrackHidden]);
-  const untouched = before.cels === after.cels && before.tracks === after.tracks
+    JSON.stringify([tl.cels, tl.unassignedCels, tl.tracks, tl.mainTrackName, tl.mainTrackHidden]);
+  const untouched = before.cels === after.cels && before.unassignedCels === after.unassignedCels
+    && before.tracks === after.tracks
     && before.mainTrackName === after.mainTrackName && before.mainTrackHidden === after.mainTrackHidden;
   if (!untouched && drawings(before) !== drawings(after)) {
     return { changed: true, label: t('Update Animation Cels') };
@@ -226,9 +241,19 @@ export function App() {
   });
   useToneTextureAutoRegistration(layerMgr.layers);
 
+  const [isAssignLayersModalOpen, setIsAssignLayersModalOpen] = useState(false);
+  const [assignLayersOfferDocId, setAssignLayersOfferDocId] = useState<string | null>(null);
+
   const handleUpdateAnimationTimeline = useCallback(
-    (timeline: AnimationTimeline | null, historyLabel?: string) => {
+    (wanted: AnimationTimeline | null, historyLabel?: string) => {
       const beforeTl = activeAnimationTimeline ?? null;
+      const timeline = wanted && followInk(beforeTl, wanted);
+      if (!beforeTl && timeline && activeDocumentId && shouldOfferAssignLayersToFrames(layerMgr.layersRef.current)) {
+        setAssignLayersOfferDocId(activeDocumentId);
+      } else if (!timeline) {
+        setAssignLayersOfferDocId(null);
+        setIsAssignLayersModalOpen(false);
+      }
       const diff = analyzeAnimationTimelineDiff(beforeTl, timeline);
       const layers = beforeTl && timeline
         ? getTrackLayerChange(beforeTl, timeline, layerMgr.layersRef.current)
@@ -283,7 +308,8 @@ export function App() {
 
   /** Commits layers and timing as one step. Without an `edit`, `layers` says what changed. */
   const commitCelEdit = useCallback(
-    (edit: CelLayerEdit | null, label: string, timeline: AnimationTimeline, layers: LayerItem[], activeId: string) => {
+    (edit: CelLayerEdit | null, label: string, wanted: AnimationTimeline, layers: LayerItem[], activeId: string) => {
+      const timeline = followInk(activeAnimationTimeline, wanted);
       if (!activeDocumentId) {
         const none = Promise.reject(new Error('No open document'));
         none.catch(() => {});
@@ -348,7 +374,45 @@ export function App() {
       const view = trackView(beforeTl, track);
 
       const validLayerIds = new Set(beforeLayers.map((l) => l.id));
-      const isDuplicate = mode.startsWith('duplicate-');
+      if (mode === 'delete-drawing') {
+        const targetSpan = getCelSpanAtFrame(view, targetFrame, validLayerIds);
+        if (!targetSpan) return;
+        const removedCelId = targetSpan.layerId;
+        const nextTl = removeDrawingFromTimeline(beforeTl, removedCelId);
+        const removedLayer = beforeLayers.find((l) => l.id === removedCelId);
+        const shouldRemoveLayer = Boolean(
+          removedLayer &&
+            !isBackgroundLayerId(removedLayer.id) &&
+            removedLayer.name.trim().toLowerCase() !== 'background' &&
+            beforeLayers.length > 1
+        );
+        const label = t('Delete Drawing');
+        if (shouldRemoveLayer) {
+          const nextLayers = beforeLayers.filter((l) => l.id !== removedCelId);
+          let nextActiveLayerId = layerMgr.activeLayerId;
+          if (layerMgr.activeLayerId === removedCelId) {
+            const fallbackLayer =
+              nextLayers.find((l) => l.type === 'raster' && !isBackgroundLayerId(l.id)) ||
+              nextLayers[0];
+            nextActiveLayerId = fallbackLayer?.id || '';
+          }
+          const committed = commitCelEdit(
+            { kind: 'delete', layerId: removedCelId },
+            label,
+            nextTl,
+            nextLayers,
+            nextActiveLayerId
+          );
+          if (!silent) showToast(t('Drawing deleted'));
+          return { layerId: removedCelId, startFrame: targetSpan.startFrame, duration: 0, committed };
+        }
+        const committed = handleUpdateAnimationTimeline(nextTl, label);
+        if (!silent) showToast(t('Drawing unassigned from timeline'));
+        return { layerId: removedCelId, startFrame: targetSpan.startFrame, duration: 0, committed };
+      }
+
+      const isMakeIndependent = mode === 'make-independent';
+      const isDuplicate = mode.startsWith('duplicate-') || isMakeIndependent;
       const targetSpan = isDuplicate ? getCelSpanAtFrame(view, targetFrame, validLayerIds) : null;
       const sourceIdx = targetSpan ? beforeLayers.findIndex((l) => l.id === targetSpan.layerId) : -1;
       const sourceLayer = sourceIdx >= 0 ? beforeLayers[sourceIdx] : undefined;
@@ -410,13 +474,15 @@ export function App() {
         edit = { kind: 'add', layer: newCelLayer };
       }
 
-      const historyLabel = isDuplicate
-        ? result.wasSplit
-          ? t('Duplicate & Split Cel at Frame {n}', { n: insertedFrameNum })
-          : t('Duplicate Cel at Frame {n}', { n: insertedFrameNum })
-        : result.wasSplit
-          ? t('Split Cel at Frame {n}', { n: insertedFrameNum })
-          : t('Add Cel Frame {n}', { n: insertedFrameNum });
+      const historyLabel = isMakeIndependent
+        ? t('Make Cel Independent at Frame {n}', { n: insertedFrameNum })
+        : isDuplicate
+          ? result.wasSplit
+            ? t('Duplicate & Split Cel at Frame {n}', { n: insertedFrameNum })
+            : t('Duplicate Cel at Frame {n}', { n: insertedFrameNum })
+          : result.wasSplit
+            ? t('Split Cel at Frame {n}', { n: insertedFrameNum })
+            : t('Add Cel Frame {n}', { n: insertedFrameNum });
 
       // An agent working on another track leaves the artist's drawing and playhead alone.
       const elsewhere = track !== getActiveTrackId(beforeTl);
@@ -429,13 +495,15 @@ export function App() {
         elsewhere ? layerMgr.activeLayerId : newLayerId
       );
 
-      const toastMsg = isDuplicate
-        ? result.wasSplit
-          ? t('Cel duplicated and split at frame {n}', { n: insertedFrameNum })
-          : t('Cel duplicated at frame {n}', { n: insertedFrameNum })
-        : result.wasSplit
-          ? t('Cel split at frame {n}', { n: insertedFrameNum })
-          : t('Cel added for frame {n}', { n: insertedFrameNum });
+      const toastMsg = isMakeIndependent
+        ? t('Cel made independent at frame {n}', { n: insertedFrameNum })
+        : isDuplicate
+          ? result.wasSplit
+            ? t('Cel duplicated and split at frame {n}', { n: insertedFrameNum })
+            : t('Cel duplicated at frame {n}', { n: insertedFrameNum })
+          : result.wasSplit
+            ? t('Cel split at frame {n}', { n: insertedFrameNum })
+            : t('Cel added for frame {n}', { n: insertedFrameNum });
       if (!silent) showToast(toastMsg);
       return {
         layerId: newLayerId,
@@ -444,7 +512,7 @@ export function App() {
         committed,
       };
     },
-    [activeAnimationTimeline, colorMode, commitCelEdit, layerMgr.activeLayerId, layerMgr.layersRef, showToast]
+    [activeAnimationTimeline, colorMode, commitCelEdit, handleUpdateAnimationTimeline, layerMgr.activeLayerId, layerMgr.layersRef, showToast]
   );
 
   const handleAddAnimationCel = useCallback(
@@ -453,9 +521,17 @@ export function App() {
     [handleAnimationCelAction]
   );
 
+  const handleOpenAssignLayersModal = useCallback(() => {
+    setAssignLayersOfferDocId(null);
+    if (!activeAnimationTimeline) {
+      void handleUpdateAnimationTimeline(createDefaultAnimationTimeline(layerMgr.layersRef.current));
+    }
+    setIsAssignLayersModalOpen(true);
+  }, [activeAnimationTimeline, handleUpdateAnimationTimeline, layerMgr.layersRef]);
+
   /** Resolves once the native document holds the change, for callers that await it (agents). */
   const removeAnimationCel = useCallback(
-    (frameIndex: number, trackId?: string): Promise<void> | undefined => {
+    (frameIndex: number, trackId?: string, keepDrawing = true): Promise<void> | undefined => {
       if (!activeAnimationTimeline) return;
       const beforeLayers = layerMgr.layersRef.current;
       const beforeActiveLayerId = layerMgr.activeLayerId;
@@ -463,11 +539,17 @@ export function App() {
       const track = trackId ?? getActiveTrackId(beforeTl);
       const removedCelId = trackView(beforeTl, track).cels[frameIndex];
       const validLayerIds = new Set(beforeLayers.map((l) => l.id));
+
+      if (keepDrawing) {
+        const unassigned = unassignCelSpan(beforeTl, track, frameIndex, validLayerIds);
+        if (!unassigned) return;
+        const label = t('Unassign Cel Frame {n}', { n: frameIndex + 1 });
+        return handleUpdateAnimationTimeline(unassigned.timeline, label);
+      }
+
       const nextTl = editAnimationTrack(beforeTl, track, (view) => removeCelSpanAtFrame(view, frameIndex, validLayerIds));
 
-      // If the removed cel's layer is no longer referenced by any other frame (and is not
-      // the Background paper layer), delete it from the layer stack so it doesn't stay
-      // orphaned and permanently visible at 100% opacity across all frames.
+      // When keepDrawing is false and no other exposure references this drawing, delete the layer too.
       const stillReferencedElsewhere = Boolean(
         removedCelId && getTimelineCelIds(nextTl).includes(removedCelId)
       );
@@ -482,7 +564,7 @@ export function App() {
           beforeLayers.length > 1
       );
 
-      const label = t('Remove Cel Frame {n}', { n: frameIndex + 1 });
+      const label = t('Delete Cel Frame {n}', { n: frameIndex + 1 });
       if (shouldRemoveLayer && removedCelId) {
         const nextLayers = beforeLayers.filter((l) => l.id !== removedCelId);
         let nextActiveLayerId = beforeActiveLayerId;
@@ -503,14 +585,6 @@ export function App() {
       return handleUpdateAnimationTimeline(nextTl, label);
     },
     [activeAnimationTimeline, commitCelEdit, handleUpdateAnimationTimeline, layerMgr]
-  );
-
-  const handleDeleteAnimationCel = useCallback(
-    (frameIndex: number) => {
-      if (!removeAnimationCel(frameIndex)) return;
-      showToast(t('Cel removed from frame {n}', { n: frameIndex + 1 }));
-    },
-    [removeAnimationCel, showToast]
   );
 
   // Sync cel auto-created natively in Rust when drawing starts on an empty animation frame.
@@ -647,6 +721,44 @@ export function App() {
     [layerMgr.layersRef, layerMgr.setLayers, layerMgr.setActiveLayerId]
   );
 
+  useEffect(() => {
+    registerLibraryDocumentBridge({
+      getActiveDocumentId: () => useDocumentStore.getState().activeDocumentId,
+      getDimensions: () => useDocumentStore.getState().dimensions,
+      getLayers: () => layerMgr.layersRef.current,
+      getActiveLayerId: () => layerMgr.activeLayerIdRef.current,
+      getSelectedLayerIds: () => layerMgr.selectedLayerIds,
+      commitLayers: handleSyncNativeLayersFromSelection,
+      updateLayerThumbnail: layerMgr.updateLayerThumbnail,
+      setToneSettings: (layerId, patch) => {
+        const docId = useDocumentStore.getState().activeDocumentId;
+        const prev = layerMgr.layersRef.current;
+        const target = prev.find((l) => l.id === layerId);
+        if (!target || isFolderLikeLayer(target)) return;
+        const next = prev.map((l) =>
+          l.id === layerId ? { ...l, toneEnabled: true, ...patch } : l
+        );
+        layerMgr.layersRef.current = next;
+        layerMgr.setLayers(next);
+        if (docId) {
+          void updateNativeLayer(docId, layerId, {
+            toneEnabled: true,
+            ...patch,
+            recordHistory: true,
+          }).catch(() => {});
+        }
+      },
+    });
+    return () => registerLibraryDocumentBridge(null);
+  }, [
+    handleSyncNativeLayersFromSelection,
+    layerMgr.activeLayerIdRef,
+    layerMgr.layersRef,
+    layerMgr.selectedLayerIds,
+    layerMgr.setLayers,
+    layerMgr.updateLayerThumbnail,
+  ]);
+
   // Modular Selection & Transform Tools (mounted before useCanvasDrawing so selection is always synchronous)
   const selectionTools = useSelectionTools({
     dimensions,
@@ -661,6 +773,7 @@ export function App() {
     onSyncNativeLayers: handleSyncNativeLayersFromSelection,
     onSelectionClipboardUpdated: layerMgr.markSelectionCopied,
     showToast,
+    zoomRef: nav.navigation.zoomRef,
   });
 
   const handleCollabStrokeStart = useCallback(
@@ -2214,7 +2327,7 @@ export function App() {
         return;
       }
       if (shapeFillTools.handleShapeFillPointerMove(e)) return;
-      selectionTools.handleSelectionPointerMove(getCanvasCoords(e));
+      selectionTools.handleSelectionPointerMove(getCanvasCoords(e), e);
     },
     [drawing, gradientTools, retouchTools, penTools, shapeFillTools, selectionTools, getCanvasCoords]
   );
@@ -2314,6 +2427,8 @@ export function App() {
     toggleTone: handleToggleTone,
     handleOpenAdjustmentModal: tonalActions.handleOpenAdjustmentModal,
     addLayerMask: layerMgr.addLayerMask,
+    addLayerMaskFromLayer: layerMgr.addLayerMaskFromLayer,
+    addLayerMaskFromSelection: layerMgr.addLayerMaskFromSelection,
     removeLayerMask: layerMgr.removeLayerMask,
     toggleLayerMask: layerMgr.toggleLayerMask,
     toggleMaskLinked: layerMgr.toggleMaskLinked,
@@ -2336,6 +2451,7 @@ export function App() {
     handleUpdateAnimationTimeline,
     handleAddAnimationCel,
     handleAnimationCelAction,
+    handleOpenAssignLayersModal,
     handleAddDefaultFrameFolder,
     handleRasterizeLayer,
     isTimelapseRecording,
@@ -2366,6 +2482,8 @@ export function App() {
     handleResizeCanvas: docLifecycle.handleResizeCanvas,
     handleSelectDocument: docLifecycle.handleSelectDocument,
     handleProcessFile: docLifecycle.handleProcessFile,
+    navigation: nav.navigation,
+    viewportRef: nav.viewportRef,
   });
 
   const handleOpenCollabModal = useCallback(() => {
@@ -2512,7 +2630,6 @@ export function App() {
       onUpdateAnimationTimeline: handleUpdateAnimationTimeline,
       onAddAnimationCel: handleAddAnimationCel,
       onAnimationCelAction: handleAnimationCelAction,
-      onDeleteAnimationCel: handleDeleteAnimationCel,
       onSelectCelLayer: layerMgr.setActiveLayerId,
       onApplyResizeCanvas: docLifecycle.handleResizeCanvas,
     }),
@@ -2569,7 +2686,6 @@ export function App() {
       handleUpdateAnimationTimeline,
       handleAddAnimationCel,
       handleAnimationCelAction,
-      handleDeleteAnimationCel,
     ]
   );
 
@@ -2798,6 +2914,8 @@ export function App() {
         handleTonalPreviewChange={tonalActions.handleTonalPreviewChange}
         handleApplyFilter={handleRecordedApplyFilter}
         handleApplyAdjustment={tonalActions.handleApplyAdjustment}
+        handleAdjustmentPreviewChange={tonalActions.handleAdjustmentPreviewChange}
+        handleCloseAdjustmentModal={tonalActions.handleCloseAdjustmentModal}
         handleApplyLayerStyles={tonalActions.handleApplyLayerStyles}
         handleConfirmTone={tonalActions.handleConfirmTone}
         isHostModalOpen={collab.isHostModalOpen}
@@ -2836,6 +2954,44 @@ export function App() {
         handleForceCloseDocument={docLifecycle.handleForceCloseDocument}
         showToast={showToast}
       />
+
+      {assignLayersOfferDocId === activeDocumentId && activeAnimationTimeline && !isAssignLayersModalOpen && (
+        <div
+          data-testid="assign-layers-offer"
+          role="status"
+          data-native-occluder="true"
+          className="fixed bottom-16 right-4 z-50 flex items-center gap-2.5 px-3 py-2 rounded-ui-md bg-ui-elevated border border-ui-default shadow-ui-popover text-xs text-ui-primary"
+        >
+          <span>{t('Assign existing layers to animation frames?')}</span>
+          <button
+            type="button"
+            onClick={handleOpenAssignLayersModal}
+            className="px-2 py-1 rounded-ui-xs bg-ui-accent text-ui-accent-contrast font-medium hover:opacity-90 cursor-pointer"
+          >
+            {t('Assign Layers to Frames')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAssignLayersOfferDocId(null)}
+            className="px-1.5 py-1 rounded-ui-xs text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
+          >
+            {t('Dismiss')}
+          </button>
+        </div>
+      )}
+
+      {activeAnimationTimeline && (
+        <AssignLayersToFramesModal
+          isOpen={isAssignLayersModalOpen}
+          layers={layerMgr.layers}
+          timeline={activeAnimationTimeline}
+          onApply={(nextTl) => {
+            setAssignLayersOfferDocId(null);
+            void handleUpdateAnimationTimeline(nextTl, t('Assign Layers to Frames'));
+          }}
+          onClose={() => setIsAssignLayersModalOpen(false)}
+        />
+      )}
     </AppShell>
   );
 }

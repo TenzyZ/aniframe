@@ -369,7 +369,7 @@ export const Studio3DInspectorTabs: React.FC<Studio3DInspectorTabsProps> = ({
                     className="flex-1 min-w-0 text-left flex items-center gap-1.5 cursor-pointer"
                     title={t('Load "{name}"', { name: cm.name })}
                   >
-                    <span className="px-1 py-0.5 rounded-ui-xs bg-ui-control text-[8.5px] font-ui-mono uppercase text-ui-accent shrink-0">
+                    <span className="px-1 py-0.5 rounded-ui-xs bg-ui-control text-[10px] font-ui-mono uppercase text-ui-accent shrink-0">
                       {cm.format}
                     </span>
                     <span className="text-[10.5px] text-ui-primary truncate">{cm.name}</span>
@@ -1885,7 +1885,7 @@ export const Studio3DInspectorTabs: React.FC<Studio3DInspectorTabsProps> = ({
                 size="xs"
                 label={t('Band Softness')}
                 value={material.celSoftness}
-                min={0.01}
+                min={0}
                 max={0.3}
                 step={0.01}
                 defaultValue={0.03}
@@ -1894,6 +1894,18 @@ export const Studio3DInspectorTabs: React.FC<Studio3DInspectorTabsProps> = ({
                 }
                 onCommit={commitBatched}
               />
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] text-ui-muted">{t('Exact colours')}</span>
+                <ToggleSwitch
+                  size="xs"
+                  data-testid="studio3d-exact-colors-toggle"
+                  checked={material.exactColors}
+                  onChange={(checked) =>
+                    studio3DStoreActions.updateMaterial({ exactColors: checked }, true)
+                  }
+                  aria-label={t('Exact colours')}
+                />
+              </div>
             </div>
           )}
 

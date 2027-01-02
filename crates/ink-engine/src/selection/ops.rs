@@ -7,10 +7,13 @@ use super::mask::{
     SparseSelectionMask, WandReferMode,
 };
 use crate::document::{Document, LayerNodeMeta};
-use crate::io::compositor_cpu;
 use crate::memory::ScratchBackend;
 use crate::tiles::{
     pixel_to_tile_coord, RectI32, TileCoord, TileKind, TILE_SIZE, TILE_SIZE_I32,
+};
+use crate::tools::fill::{
+    apply_area_scale, build_boundary_rgba, morph_close_isotropic, recover_pinched_interior_wedges,
+    BoundarySource,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -241,81 +244,86 @@ pub fn rasterize_polygon_mask(
 }
 
 /// Builds a composited RGBA8 reference buffer over `[0..w, 0..h]` according to `WandReferMode`.
-pub fn build_reference_rgba8(
+pub fn build_wand_reference_rgba8(
     doc: &Document,
-    refer_mode: WandReferMode,
+    params: &WandSelectParams,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<Vec<u8>, String> {
     let w = doc.dimensions.width;
     let h = doc.dimensions.height;
     let rect = RectI32::new(0, 0, w, h);
 
-    match refer_mode {
-        WandReferMode::All => compositor_cpu::composite_document_full_rgba(doc, scratch),
-        WandReferMode::Active => {
-            if let Some(aid) = doc.active_layer_id.as_deref() {
-                if let Some(layer) = doc.layer(aid) {
-                    return layer.grid.read_rgba8_rect(rect, false, scratch);
-                }
+    let source = if let Some(bid) = params.boundary_layer_id.as_deref() {
+        BoundarySource::LayerOrFolder(bid)
+    } else {
+        match params.refer_mode {
+            WandReferMode::Active => {
+                let Some(aid) = doc.active_layer_id.as_deref() else {
+                    return Ok(vec![0u8; (w as usize) * (h as usize) * 4]);
+                };
+                BoundarySource::Active(aid)
             }
-            Ok(vec![0u8; (w as usize) * (h as usize) * 4])
+            WandReferMode::All => BoundarySource::AllVisible,
+            WandReferMode::Reference => BoundarySource::Reference,
+            WandReferMode::Selected => BoundarySource::Selected(&params.selected_layer_ids),
         }
-        WandReferMode::Reference => {
-            let ref_ids: Vec<&str> = doc
-                .layers
-                .iter()
-                .filter(|l| {
-                    l.meta.is_reference.unwrap_or(false)
-                        && l.meta.layer_type.has_tiles()
-                        && doc.is_layer_effectively_visible(&l.meta.id)
-                })
-                .map(|l| l.meta.id.as_str())
-                .collect();
-            if ref_ids.is_empty() {
-                // Fallback to active layer if no explicit Reference layers are flagged
-                return build_reference_rgba8(doc, WandReferMode::Active, scratch);
-            }
-            let mut acc = vec![0u8; (w as usize) * (h as usize) * 4];
-            for layer in doc.layers.iter().rev() {
-                if !ref_ids.contains(&layer.meta.id.as_str()) {
-                    continue;
-                }
-                let op = doc.effective_opacity(&layer.meta.id);
-                if op <= 0.001 || layer.grid.tiles.is_empty() {
-                    continue;
-                }
-                let mut src = layer.grid.read_rgba8_rect(rect, false, scratch)?;
-                if layer.grid.has_mask && layer.meta.mask_enabled.unwrap_or(true) {
-                    let mask = layer.grid.read_mask8_rect(rect, scratch)?;
-                    for (px, &m) in src.as_chunks_mut::<4>().0.iter_mut().zip(mask.iter()) {
-                        px[3] = ((u32::from(px[3]) * u32::from(m) + 127) / 255) as u8;
-                    }
-                }
-                compositor_cpu::blend_rgba8_over(&mut acc, &src, op, layer.meta.blend_mode);
-            }
-            Ok(acc)
+    };
+    let (rgba, _) = build_boundary_rgba(doc, &source, rect, &params.hidden_layer_ids, scratch)?;
+    Ok(rgba)
+}
+
+#[derive(Debug, Clone)]
+pub struct WandSelectParams {
+    pub start_x: i32,
+    pub start_y: i32,
+    pub tolerance: f32,
+    pub contiguous: bool,
+    pub anti_alias: bool,
+    pub close_gap: u32,
+    pub area_scale: i32,
+    pub refer_mode: WandReferMode,
+    pub mode: SelectionCombineMode,
+    pub boundary_layer_id: Option<String>,
+    pub selected_layer_ids: Vec<String>,
+    pub hidden_layer_ids: Vec<String>,
+}
+
+impl Default for WandSelectParams {
+    fn default() -> Self {
+        Self {
+            start_x: 0,
+            start_y: 0,
+            tolerance: 32.0,
+            contiguous: true,
+            anti_alias: true,
+            close_gap: 0,
+            area_scale: 0,
+            refer_mode: WandReferMode::Active,
+            mode: SelectionCombineMode::Replace,
+            boundary_layer_id: None,
+            selected_layer_ids: Vec::new(),
+            hidden_layer_ids: Vec::new(),
         }
     }
 }
 
 /// Magic Wand selection directly on Rust's `Document` sparse tiles.
-/// Supports `tolerance` (`0..=255`), `contiguous` (scanline flood vs global), `anti_alias`,
-/// `refer_mode` (`Active | All | Reference`), and boolean `mode`.
-#[allow(clippy::too_many_arguments)]
-pub fn select_magic_wand(
+/// Uses the shared boundary resolver/compositor (`build_boundary_rgba`) plus Fill's
+/// `morph_close_isotropic`, V-tip recovery, and centerline-guarded `apply_area_scale`.
+pub fn select_magic_wand_with_options(
     doc: &mut Document,
-    start_x: i32,
-    start_y: i32,
-    tolerance: f32,
-    contiguous: bool,
-    anti_alias: bool,
-    refer_mode: WandReferMode,
-    mode: SelectionCombineMode,
+    params: &WandSelectParams,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<SelectionMetaSnapshot, String> {
     let w = doc.dimensions.width as usize;
     let h = doc.dimensions.height as usize;
-    if w == 0 || h == 0 || start_x < 0 || start_y < 0 || start_x >= w as i32 || start_y >= h as i32 {
+    if w == 0
+        || h == 0
+        || params.start_x < 0
+        || params.start_y < 0
+        || params.start_x >= w as i32
+        || params.start_y >= h as i32
+    {
         return Ok(doc
             .selection
             .as_ref()
@@ -323,9 +331,9 @@ pub fn select_magic_wand(
             .unwrap_or_else(SelectionMetaSnapshot::empty));
     }
 
-    let ref_rgba = build_reference_rgba8(doc, refer_mode, scratch)?;
-    let sx = start_x as usize;
-    let sy = start_y as usize;
+    let ref_rgba = build_wand_reference_rgba8(doc, params, scratch)?;
+    let sx = params.start_x as usize;
+    let sy = params.start_y as usize;
     let seed_i = (sy * w + sx) * 4;
     let sr = ref_rgba[seed_i] as f32;
     let sg = ref_rgba[seed_i + 1] as f32;
@@ -333,7 +341,7 @@ pub fn select_magic_wand(
     let sa = ref_rgba[seed_i + 3] as f32;
 
     // Parity with selectionUtils.ts: RGBA Euclidean distance / 2 <= tolerance
-    let tol = tolerance.clamp(0.0, 255.0);
+    let tol = params.tolerance.clamp(0.0, 255.0);
     let max_dist_sq = (tol * 2.0) * (tol * 2.0);
     let aa_outer = ((tol + 12.0).min(255.0) * 2.0).powi(2);
 
@@ -346,6 +354,87 @@ pub fn select_magic_wand(
         dr * dr + dg * dg + db * db + da * da
     };
 
+    let mut barrier = vec![0u8; w * h];
+    barrier
+        .par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, row_out)| {
+            let row = y * w;
+            for (x, cell) in row_out.iter_mut().enumerate().take(w) {
+                if pixel_dist_sq(row + x) > max_dist_sq {
+                    *cell = 1;
+                }
+            }
+        });
+
+    let close_r = params.close_gap.min(20) as usize;
+    let mut filled = vec![0u8; w * h];
+
+    if params.contiguous {
+        let closed_barrier = if close_r > 0 {
+            let mut cb = morph_close_isotropic(&barrier, w, h, close_r);
+            cb[sy * w + sx] = 0;
+            cb
+        } else {
+            barrier.clone()
+        };
+
+        let mut stack = Vec::with_capacity(4096);
+        stack.push((sx, sy));
+
+        while let Some((cx, cy)) = stack.pop() {
+            let row = cy * w;
+            if filled[row + cx] != 0 || closed_barrier[row + cx] != 0 {
+                continue;
+            }
+            let mut x1 = cx;
+            while x1 > 0 && filled[row + x1 - 1] == 0 && closed_barrier[row + x1 - 1] == 0 {
+                x1 -= 1;
+            }
+            let mut x2 = cx;
+            while x2 + 1 < w && filled[row + x2 + 1] == 0 && closed_barrier[row + x2 + 1] == 0 {
+                x2 += 1;
+            }
+            for x in x1..=x2 {
+                filled[row + x] = 1;
+            }
+            for ny in [cy.checked_sub(1), (cy + 1 < h).then_some(cy + 1)]
+                .into_iter()
+                .flatten()
+            {
+                let nrow = ny * w;
+                let mut in_span = false;
+                for x in x1..=x2 {
+                    let ok = filled[nrow + x] == 0 && closed_barrier[nrow + x] == 0;
+                    if ok && !in_span {
+                        stack.push((x, ny));
+                        in_span = true;
+                    } else if !ok {
+                        in_span = false;
+                    }
+                }
+            }
+        }
+
+        recover_pinched_interior_wedges(&mut filled, &barrier, &closed_barrier, w, h, close_r);
+    } else {
+        filled
+            .par_chunks_exact_mut(w)
+            .enumerate()
+            .for_each(|(y, row_out)| {
+                let row = y * w;
+                for (x, cell) in row_out.iter_mut().enumerate().take(w) {
+                    if barrier[row + x] == 0 {
+                        *cell = 1;
+                    }
+                }
+            });
+    }
+
+    if params.area_scale != 0 {
+        apply_area_scale(&mut filled, &barrier, w, h, params.area_scale);
+    }
+
     let mut mask = vec![0u8; w * h];
     let mut min_x = w;
     let mut min_y = h;
@@ -353,64 +442,23 @@ pub fn select_magic_wand(
     let mut max_y = 0usize;
     let mut any_selected = false;
 
-    if contiguous {
-        let mut visited = vec![0u8; w * h];
-        let mut stack = Vec::with_capacity(4096);
-        stack.push((sx, sy));
-
-        while let Some((cx, cy)) = stack.pop() {
-            let row = cy * w;
-            if visited[row + cx] != 0 {
-                continue;
-            }
-            let mut x1 = cx;
-            while x1 > 0 && visited[row + x1 - 1] == 0 && pixel_dist_sq(row + x1 - 1) <= max_dist_sq {
-                x1 -= 1;
-            }
-            if visited[row + x1] != 0 || pixel_dist_sq(row + x1) > max_dist_sq {
-                continue;
-            }
-            let mut x2 = cx;
-            while x2 + 1 < w && visited[row + x2 + 1] == 0 && pixel_dist_sq(row + x2 + 1) <= max_dist_sq {
-                x2 += 1;
-            }
-            any_selected = true;
-            min_x = min_x.min(x1);
-            max_x = max_x.max(x2);
-            min_y = min_y.min(cy);
-            max_y = max_y.max(cy);
-
-            let mut span_up = false;
-            let mut span_dn = false;
-            for x in x1..=x2 {
-                let p = row + x;
-                visited[p] = 1;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let p = row + x;
+            if filled[p] != 0 {
                 mask[p] = 255;
-                if cy > 0 {
-                    let up = (cy - 1) * w + x;
-                    let ok = visited[up] == 0 && pixel_dist_sq(up) <= max_dist_sq;
-                    if !span_up && ok {
-                        stack.push((x, cy - 1));
-                        span_up = true;
-                    } else if span_up && !ok {
-                        span_up = false;
-                    }
-                }
-                if cy + 1 < h {
-                    let dn = (cy + 1) * w + x;
-                    let ok = visited[dn] == 0 && pixel_dist_sq(dn) <= max_dist_sq;
-                    if !span_dn && ok {
-                        stack.push((x, cy + 1));
-                        span_dn = true;
-                    } else if span_dn && !ok {
-                        span_dn = false;
-                    }
-                }
+                any_selected = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
             }
         }
+    }
 
-        // Smooth 1px anti-aliased boundary fringe along contiguous perimeter
-        if anti_alias && any_selected {
+    if params.anti_alias && any_selected {
+        if params.contiguous {
             let x0 = min_x.saturating_sub(1);
             let y0 = min_y.saturating_sub(1);
             let x1 = (max_x + 1).min(w - 1);
@@ -420,7 +468,7 @@ pub fn select_magic_wand(
                 let row = y * w;
                 for x in x0..=x1 {
                     let p = row + x;
-                    if orig[p] != 0 {
+                    if orig[p] != 0 || barrier[p] == 0 {
                         continue;
                     }
                     let adj = (x > 0 && orig[p - 1] != 0)
@@ -443,39 +491,40 @@ pub fn select_magic_wand(
                     }
                 }
             }
-        }
-    } else {
-        // Non-contiguous global match (parallelized with Rayon)
-        mask.par_chunks_exact_mut(w)
-            .enumerate()
-            .for_each(|(y, row_out)| {
-                let row = y * w;
-                for (x, out_px) in row_out.iter_mut().enumerate().take(w) {
-                    let d2 = pixel_dist_sq(row + x);
-                    if d2 <= max_dist_sq {
-                        *out_px = 255;
-                    } else if anti_alias && d2 < aa_outer {
-                        let t = 1.0 - (d2.sqrt() - max_dist_sq.sqrt()) / 24.0;
-                        *out_px = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
+        } else if params.area_scale == 0 {
+            mask.par_chunks_exact_mut(w)
+                .enumerate()
+                .for_each(|(y, row_out)| {
+                    let row = y * w;
+                    for (x, out_px) in row_out.iter_mut().enumerate().take(w) {
+                        if *out_px == 0 {
+                            let d2 = pixel_dist_sq(row + x);
+                            if d2 < aa_outer {
+                                let t = 1.0 - (d2.sqrt() - max_dist_sq.sqrt()) / 24.0;
+                                *out_px = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                        }
                     }
-                }
-            });
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
-                if mask[row + x] > 0 {
-                    any_selected = true;
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
+                });
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    if mask[row + x] > 0 {
+                        any_selected = true;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
                 }
             }
         }
     }
 
     if !any_selected {
-        if mode == SelectionCombineMode::Replace || mode == SelectionCombineMode::Intersect {
+        if params.mode == SelectionCombineMode::Replace
+            || params.mode == SelectionCombineMode::Intersect
+        {
             doc.selection = None;
             return Ok(SelectionMetaSnapshot::empty());
         }
@@ -501,12 +550,43 @@ pub fn select_magic_wand(
         .get_or_insert_with(|| SparseSelectionMask::new_empty(w as u32, h as u32));
     sel.doc_width = w as u32;
     sel.doc_height = h as u32;
-    sel.combine_rect(rect, &tight, mode);
+    sel.combine_rect(rect, &tight, params.mode);
     if sel.is_empty() {
         doc.selection = None;
         return Ok(SelectionMetaSnapshot::empty());
     }
     Ok(sel.snapshot_meta())
+}
+
+/// Magic Wand selection directly on Rust's `Document` sparse tiles.
+/// Supports `tolerance` (`0..=255`), `contiguous` (scanline flood vs global), `anti_alias`,
+/// `refer_mode` (`Active | All | Reference | Selected`), and boolean `mode`.
+#[allow(clippy::too_many_arguments)]
+pub fn select_magic_wand(
+    doc: &mut Document,
+    start_x: i32,
+    start_y: i32,
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+    refer_mode: WandReferMode,
+    mode: SelectionCombineMode,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<SelectionMetaSnapshot, String> {
+    select_magic_wand_with_options(
+        doc,
+        &WandSelectParams {
+            start_x,
+            start_y,
+            tolerance,
+            contiguous,
+            anti_alias,
+            refer_mode,
+            mode,
+            ..Default::default()
+        },
+        scratch,
+    )
 }
 
 /// "Select Layer Pixels" (Clip Studio Paint `Selection from layer` / Ctrl+Click thumbnail):
@@ -948,6 +1028,7 @@ pub fn copy_selection(
         height: rect.height,
         rgba,
         source_layer_name: node.meta.name.clone(),
+        from_picture: node.meta.is_picture == Some(true),
     }))
 }
 
@@ -991,6 +1072,7 @@ pub fn paste_selection(
         .and_then(|aid| doc.layer_index(aid))
         .unwrap_or(0);
     let mut meta = LayerNodeMeta::new_raster(new_layer_id.clone(), name);
+    meta.is_picture = clip.from_picture.then_some(true);
     if let Some(active) = doc.active_layer() {
         meta.parent_id = active.meta.parent_id.clone();
     }
@@ -1065,6 +1147,7 @@ pub fn move_selection_to_new_layer(
     let name = format!("{} (Selection)", clip.source_layer_name);
     let insert_idx = doc.layer_index(src_layer_id).unwrap_or(0);
     let mut meta = LayerNodeMeta::new_raster(new_layer_id.clone(), name);
+    meta.is_picture = clip.from_picture.then_some(true);
     if let Some(src) = doc.layer(src_layer_id) {
         meta.parent_id = src.meta.parent_id.clone();
     }

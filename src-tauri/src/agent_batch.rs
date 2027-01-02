@@ -26,6 +26,9 @@ pub struct PaintTransaction {
     operations: Vec<WireOperation>,
     #[serde(default)]
     tips: Vec<WireTip>,
+    /// Live drafts of this call, `(peer, stroke)`: the commit takes their place.
+    #[serde(default)]
+    drafts: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -165,9 +168,12 @@ impl Access<'_> {
         if !call.claimed || Instant::now() >= call.deadline {
             return Err("The request was not claimed or has expired".into());
         }
+        // `stroke_live` commits its whole stroke as one draw.
+        let as_itself = call.name == self.first_tool
+            || (call.name == "stroke_live" && self.first_tool == "draw_strokes");
         let allowed = if call.name == BATCH_TOOL {
             MAX_BATCH_DRAWS
-        } else if call.name == self.first_tool && self.count == 1 {
+        } else if as_itself && self.count == 1 {
             1
         } else {
             return Err("The paint operation does not match the claimed tool".into());
@@ -205,7 +211,7 @@ impl PaintTransaction {
             .map(WireOperation::into_operation)
             .collect::<Result<Vec<_>, _>>()?;
         let mut tips = decode_tips(self.tips)?;
-        access.paint(operations, &mut tips, Some(&self.history_key))
+        access.paint(operations, &mut tips, Some(&self.history_key), self.drafts)
     }
 }
 
@@ -215,6 +221,7 @@ impl Access<'_> {
         operations: Vec<PaintOperation>,
         tips: &mut CpuTipStore,
         expected: Option<&str>,
+        drafts: Vec<(String, String)>,
     ) -> Result<(PaintReceipt, HistoryStateSnapshot), String> {
         let check = || self.authorized(false, || Ok(()));
         check()?;
@@ -246,6 +253,10 @@ impl Access<'_> {
         let doc = mgr.get_document_mut(self.doc).ok_or("Document not found")?;
         let receipt = self.authorized(true, || staged.commit(doc))?;
         let history = doc.history.snapshot();
+        // Still under the write lock: no frame shows the new tiles with the drafts over them.
+        if receipt.modified && !drafts.is_empty() {
+            native_engine::remote_strokes_handoff(drafts);
+        }
         if receipt.modified {
             let _ = mgr.enforce_memory_budget();
         }
@@ -261,6 +272,7 @@ pub(super) fn draw_strokes(
     layer: &str,
     strokes: Vec<AgentStroke>,
     tips: &mut CpuTipStore,
+    drafts: Vec<(String, String)>,
 ) -> Result<(bool, HistoryStateSnapshot), String> {
     let access = Access {
         session,
@@ -273,6 +285,7 @@ pub(super) fn draw_strokes(
         vec![PaintOperation::Strokes(layer.to_owned(), strokes)],
         tips,
         None,
+        drafts,
     )?;
     if receipt.modified {
         native_engine::sync_active_document();
@@ -424,5 +437,40 @@ mod tests {
         assert_eq!(path.layer_id.as_deref(), Some("ink"));
         payload["operations"][0]["tool"] = json!("layer_create");
         assert!(serde_json::from_value::<PaintTransaction>(payload).is_err());
+    }
+    #[tokio::test]
+    async fn stroke_live_may_commit_one_stroke_and_live_drafts_arrive() {
+        let _serial = SERIAL.lock().await;
+        let tools = vec![json!({"name":"stroke_live","description":"Parts","inputSchema":{"type":"object"}})];
+        let session = start_session("art".into(), tools, Arc::new(NoEvents), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let live = live_session(&session.session_id).unwrap();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let call = Pending { name: "stroke_live".into(), deadline, claimed: true, draws: 0, tx };
+        live.pending.lock().insert("request".into(), call);
+        let access = |first_tool, count| Access {
+            session: &session.session_id,
+            request: "request",
+            doc: "art",
+            first_tool,
+            count,
+        };
+        assert!(access("draw_shape", 1).authorized(false, || Ok(())).is_err());
+        assert!(access("draw_strokes", 2).authorized(false, || Ok(())).is_err());
+        assert!(access("draw_strokes", 1).authorized(true, || Ok(())).is_ok());
+        assert!(access("draw_strokes", 1).authorized(true, || Ok(())).is_err());
+
+        let sent: PaintTransaction = serde_json::from_value(json!({
+            "sessionId": "s", "requestId": "r", "docId": "art", "historyKey": "0::1",
+            "drafts": [["agent-live", "r:0"]],
+            "operations": [{"tool": "draw_strokes", "params": {"layerId": "a", "strokes": [
+                {"color": "#000000", "size": 4, "opacity": 1, "ink": true, "points": [{"x": 1, "y": 1, "pressure": 1}]}
+            ]}}]
+        }))
+        .unwrap();
+        assert_eq!(sent.drafts, vec![("agent-live".to_string(), "r:0".to_string())]);
+        assert!(stop_session(Some(&session.session_id)));
     }
 }

@@ -3,6 +3,7 @@ import type { LayerItem } from '../../types/editor';
 import {
   addNativeLayer,
   addNativeLayerMask,
+  addNativeLayerMaskFromLayer,
   getHistorySnapshotEntries,
   ingestNativeDirtyRect,
   nativeGetHistory,
@@ -165,9 +166,19 @@ export function createLayerEffectsAdapter(
       return { layerId: layer.id };
     },
 
-    async addMask(docId, layerId, region) {
+    async addMask(docId, layerId, region, fromLayerId) {
       kit.ensureActive(docId);
       const allowed = accessCheck();
+      if (fromLayerId && !region) {
+        allowed();
+        kit.requireResult(
+          await addNativeLayerMaskFromLayer(docId, layerId, fromLayerId, true),
+          'Nothing is painted on the source layer, or the mask could not be added.'
+        );
+        kit.ensureActive(docId);
+        setMaskFields(layerId, { hasMask: true, maskEnabled: true, maskLinked: true, maskVersion: 1 });
+        return;
+      }
       // Worked out first, so a region that covers nothing changes nothing.
       const shown = region ? await coverage(docId, layerId, region) : null;
       allowed();

@@ -717,7 +717,7 @@ function computeResolvedAppearanceTokens(config: AppearanceConfig): ResolvedAppe
       { l: mutedInitL, c: textChroma, h: textHue },
       uiSurfaces,
       textDirection,
-      3.0
+      4.5
     );
 
     const disabledFloor = 2.15;
@@ -789,9 +789,9 @@ function computeResolvedAppearanceTokens(config: AppearanceConfig): ResolvedAppe
     const successInit: OklchColor =
       colorScheme === 'dark' ? { l: 0.73, c: 0.11, h: 150 } : { l: 0.49, c: 0.12, h: 150 };
 
-    const danger = enforceContrastGuardrail(dangerInit, uiSurfaces, textDirection, 3.0);
-    const warning = enforceContrastGuardrail(warningInit, uiSurfaces, textDirection, 3.0);
-    const success = enforceContrastGuardrail(successInit, uiSurfaces, textDirection, 3.0);
+    const danger = enforceContrastGuardrail(dangerInit, uiSurfaces, textDirection, 4.5);
+    const warning = enforceContrastGuardrail(warningInit, uiSurfaces, textDirection, 4.5);
+    const success = enforceContrastGuardrail(successInit, uiSurfaces, textDirection, 4.5);
 
     return {
       textPrimary,

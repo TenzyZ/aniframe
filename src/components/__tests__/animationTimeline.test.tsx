@@ -2,6 +2,7 @@ import React, { act, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
+import { setPlaybackSpeed, startAgentPlay, stopAgentPlay, usePlaybackStore } from '../../utils/animationPlayback';
 import { uiStoreActions, useUiStore, useDocumentStore } from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
 import {
@@ -391,7 +392,7 @@ describe('AnimationTimeline UI — tracks', () => {
           timeline={timeline}
           onChangeTimeline={(next, label) => { changes.push([next, label]); latest = next; setTimeline(next); }}
           layers={layers} dimensions={{ width: 800, height: 600 }}
-          onAddCel={() => {}} onDeleteCel={() => {}} onSelectCelLayer={select}
+          onAddCel={() => {}} onSelectCelLayer={select}
         />
       );
     };
@@ -411,7 +412,7 @@ describe('AnimationTimeline UI — tracks', () => {
     const start = twoTracks();
     const view = (timeline: TimelineData) => (
       <AnimationTimeline timeline={timeline} onChangeTimeline={() => {}} layers={[...layers]}
-        dimensions={{ width: 800, height: 600 }} onAddCel={() => {}} onDeleteCel={() => {}}
+        dimensions={{ width: 800, height: 600 }} onAddCel={() => {}}
         onSelectCelLayer={select} />
     );
     act(() => {
@@ -522,7 +523,7 @@ describe('AnimationTimeline UI — tracks', () => {
     };
     const view = (currentFrame: number) => (
       <AnimationTimeline timeline={{ ...start, currentFrame }} onChangeTimeline={() => {}} layers={many}
-        dimensions={{ width: 800, height: 600 }} onAddCel={() => {}} onDeleteCel={() => {}} />
+        dimensions={{ width: 800, height: 600 }} onAddCel={() => {}} />
     );
     act(() => {
       root = createRoot(dom.container as unknown as Element);
@@ -597,12 +598,168 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
           onAddCel={handlers?.onAddCel ?? (() => {})}
           onCelAction={handlers?.onCelAction}
           onSelectCelLayer={handlers?.onSelectCelLayer}
-          onDeleteCel={() => {}}
         />
       );
     };
     return { Harness, getLatest: () => latest };
   }
+
+  describe('playback from elapsed time', () => {
+    const DOC = 'doc-1';
+    const timeline = (extra: Partial<TimelineData> = {}): TimelineData => ({
+      ...createDefaultAnimationTimeline(layers),
+      fps: 10, totalFrames: 12, currentFrame: 2, loop: false,
+      // A hold of four frames on the main track and a second track beside it.
+      cels: { 0: 'pose-1', 1: 'pose-1', 2: 'pose-1', 3: 'pose-1', 4: 'pose-2', 5: 'pose-2' },
+      tracks: [{ id: 'track-2', name: 'Arm', cels: { 6: 'pose-3', 7: 'pose-3' } }],
+      ...extra,
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance', 'Date'] });
+      dom.window.setInterval = globalThis.setInterval.bind(globalThis);
+      dom.window.clearInterval = globalThis.clearInterval.bind(globalThis);
+      useDocumentStore.setState({
+        activeDocumentId: DOC,
+        documents: [{ id: DOC, name: 'Shot', animation: timeline() } as never],
+      });
+      usePlaybackStore.reset();
+    });
+    afterEach(() => {
+      act(() => { root?.render(null); });
+      useDocumentStore.setState({ activeDocumentId: null, documents: [], animationTimeline: null });
+      usePlaybackStore.reset();
+      vi.useRealTimers();
+    });
+
+    /** Each tick renders before the next, as the separate tasks of a browser do. */
+    const pass = (ms: number) => {
+      for (let t = 0; t < ms; t += 5) act(() => { vi.advanceTimersByTime(5); });
+    };
+    function show(extra: Partial<TimelineData> = {}) {
+      const commits: TimelineData[] = [];
+      const start = timeline(extra);
+      const harness = createHarness(start, (next) => commits.push(next));
+      act(() => {
+        root = createRoot(dom.container as unknown as Element);
+        root.render(<harness.Harness />);
+      });
+      return { ...harness, start, commits };
+    }
+    const agent = (extra: Partial<Parameters<typeof startAgentPlay>[0]> = {}) =>
+      act(() => startAgentPlay({ docId: DOC, from: 4, to: 9, speed: 1, loop: false, back: 2, ...extra }));
+    const byLabel = (label: string): any => {
+      const walk = (node: any): any => {
+        if (node.getAttribute?.('aria-label') === label) return node;
+        for (const child of node.childNodes ?? []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(dom.container);
+    };
+    const key = (extra: Record<string, unknown>) =>
+      ({ type: 'keydown', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra });
+    const press = (inStage: boolean) => ({
+      type: 'pointerdown', button: 0, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      target: { closest: (selector: string) => (inStage && selector.includes('canvas-stage') ? {} : null) },
+    });
+
+    it('plays an agent range once on time and puts the playhead back, changing nothing else', () => {
+      const { getLatest, start, commits } = show();
+      expect(usePlaybackStore.getState().host).toBe(DOC);
+      agent();
+      pass(20);
+      expect(getLatest()).toMatchObject({ currentFrame: 4, isPlaying: true });
+      pass(300);
+      expect(getLatest().currentFrame).toBe(7);
+      pass(400);
+      expect(getLatest()).toMatchObject({ currentFrame: 2, isPlaying: false });
+      expect(usePlaybackStore.getState().play).toBeNull();
+      for (const commit of commits) {
+        expect({ ...commit, currentFrame: 0, isPlaying: false }).toEqual({ ...start, currentFrame: 0, isPlaying: false });
+      }
+    });
+
+    it('runs at a quarter of the speed, and loops the range until stopped', () => {
+      const { getLatest } = show();
+      agent({ speed: 0.25, loop: true, from: 10, to: 11 });
+      pass(20);
+      expect(getLatest().currentFrame).toBe(10);
+      pass(400);
+      expect(getLatest().currentFrame).toBe(11);
+      pass(400);
+      expect(getLatest()).toMatchObject({ currentFrame: 10, isPlaying: true });
+      act(() => stopAgentPlay());
+      expect(getLatest()).toMatchObject({ currentFrame: 2, isPlaying: false });
+      pass(500);
+      expect(getLatest()).toMatchObject({ currentFrame: 2, isPlaying: false });
+    });
+
+    it.each([
+      ['Pause', () => invokeReactProp(byLabel('Pause'), 'onClick')],
+      ['Esc', () => dom.window.dispatchEvent(key({ key: 'Escape' }))],
+      ['a press on the canvas', () => dom.window.dispatchEvent(press(true))],
+    ])('is stopped by %s, with the playhead back', (_name, stop) => {
+      const { getLatest } = show();
+      agent({ loop: true });
+      pass(250);
+      act(() => { stop(); });
+      expect(usePlaybackStore.getState().play).toBeNull();
+      expect(getLatest()).toMatchObject({ currentFrame: 2, isPlaying: false });
+    });
+
+    it('lets presses beside the canvas through, and stops once access is turned off', () => {
+      const { getLatest } = show();
+      let revoked = false;
+      agent({ loop: true, isRevoked: () => revoked });
+      pass(50);
+      const elsewhere = press(false);
+      act(() => dom.window.dispatchEvent(elsewhere));
+      expect(elsewhere.preventDefault).not.toHaveBeenCalled();
+      expect(usePlaybackStore.getState().play).not.toBeNull();
+      revoked = true;
+      pass(50);
+      expect(usePlaybackStore.getState().play).toBeNull();
+      expect(getLatest()).toMatchObject({ currentFrame: 2, isPlaying: false });
+    });
+
+    it('puts the playhead back in its document when the timeline leaves the screen', () => {
+      show();
+      agent({ loop: true });
+      pass(100);
+      useDocumentStore.setState((s) => ({
+        documents: s.documents.map((d) => ({ ...d, animation: { ...d.animation!, currentFrame: 7 } })),
+      }));
+      act(() => { root!.render(null); });
+      expect(usePlaybackStore.getState().play).toBeNull();
+      expect(usePlaybackStore.getState().host).toBeNull();
+      expect(useDocumentStore.getState().documents[0].animation).toMatchObject({ currentFrame: 2, isPlaying: false });
+      expect(useDocumentStore.getState().documents[0].isDirty).toBeFalsy();
+    });
+
+    it("keeps the artist's Play inside the loop range, at the chosen speed", () => {
+      const { getLatest, commits } = show({ currentFrame: 3 });
+      act(() => usePlaybackStore.setState({ ranges: { [DOC]: { in: 3, out: 5 } } }));
+      act(() => setPlaybackSpeed(0.5));
+      act(() => { invokeReactProp(byLabel('Play'), 'onClick'); });
+      pass(210);
+      expect(getLatest().currentFrame).toBe(4);
+      pass(600);
+      // Loop is off: the run ends on the last frame of the range and stays there.
+      expect(getLatest()).toMatchObject({ currentFrame: 5, isPlaying: false });
+      expect(commits.every((c) => c.currentFrame >= 3 && c.currentFrame <= 5)).toBe(true);
+    });
+
+    it('sets and clears the loop range from the bar', () => {
+      show({ currentFrame: 3 });
+      act(() => { invokeReactProp(byLabel('Loop start at this frame'), 'onClick'); });
+      expect(usePlaybackStore.getState().ranges[DOC]).toEqual({ in: 3, out: undefined });
+      act(() => { invokeReactProp(byLabel('Clear loop range'), 'onClick'); });
+      expect(usePlaybackStore.getState().ranges[DOC]).toEqual({});
+    });
+  });
 
   it('keeps the work of drawing the timeline linear up to 480 frames, and reads no drawing on a step', () => {
     // A drawing per frame is the most spans a timeline can have.
@@ -615,7 +772,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       const start = { ...createDefaultAnimationTimeline(layers), fps: 24, totalFrames: frames, cels };
       const view = (currentFrame: number) => (
         <AnimationTimeline timeline={{ ...start, currentFrame }} onChangeTimeline={() => {}} layers={layers}
-          dimensions={{ width: 800, height: 600 }} onAddCel={() => {}} onDeleteCel={() => {}} />
+          dimensions={{ width: 800, height: 600 }} onAddCel={() => {}} />
       );
       act(() => {
         root ??= createRoot(dom.container as unknown as Element);

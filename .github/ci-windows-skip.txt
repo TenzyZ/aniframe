@@ -40,6 +40,7 @@ regression_dx12_tests::test_dx12_multi_tile_darken_brush_distinct_tiles
 
 # Fail on WARP: the GPU brush stroke does not commit in time (one of them only sometimes:
 # test_wave2b_native_symmetry_rulers_and_pull_string_tether_dx12 failed 2 of 5 runs).
+agent_strokes_tests::gpu_cpu_parity_for_wet_edge_and_color_mixing_brushes
 brush_parity_dx12_tests::test_navigation_interrupts_active_stroke_cleanly_without_spurious_resume
 regression_dx12_tests::test_dx12_4k_100frame_batched_live_stroke_benchmark
 regression_dx12_tests::test_dx12_mouse_120hz_stream_and_active_mouse_up_never_dropped

@@ -163,6 +163,122 @@ export function shrinkRgba(image: Rgba, maxSide: number): Rgba {
   return { width, height, rgba };
 }
 
+/** No agent picture is shown more than this many times larger than the document. */
+export const MAX_ENLARGE = 8;
+
+/** `sharp` keeps every document pixel a square of equal size; `smooth` blends between them. */
+export type PixelMode = 'sharp' | 'smooth';
+
+/**
+ * How many times larger an area may be shown: up to `most`, its longest side within `maxSize`, at
+ * least 1. A sharp enlargement takes a whole number of times.
+ */
+export function enlargement(
+  area: { width: number; height: number },
+  maxSize: number,
+  most = MAX_ENLARGE,
+  mode: PixelMode = 'smooth'
+): number {
+  const times = Math.max(1, Math.min(most, MAX_ENLARGE, maxSize / Math.max(area.width, area.height)));
+  return mode === 'sharp' ? Math.floor(times) : times;
+}
+
+/** Each pixel repeated `times` across and down, byte for byte. */
+function repeatPixels(source: Uint8Array | Uint8ClampedArray, width: number, height: number, times: number): Uint8ClampedArray {
+  const stride = width * times * 4;
+  const out = new Uint8ClampedArray(stride * height * times);
+  for (let y = 0; y < height; y++) {
+    const top = y * times * stride;
+    for (let x = 0, to = top; x < width; x++) {
+      const from = (y * width + x) * 4;
+      for (let n = 0; n < times; n++, to += 4) {
+        for (let c = 0; c < 4; c++) out[to + c] = source[from + c];
+      }
+    }
+    for (let n = 1; n < times; n++) out.copyWithin(top + n * stride, top, top + stride);
+  }
+  return out;
+}
+
+/** The four source pixels of each output pixel along one side, and their Catmull-Rom weights. */
+function taps(from: number, to: number, scale: number) {
+  const at = new Int32Array(to * 4);
+  const weight = new Float32Array(to * 4);
+  for (let p = 0; p < to; p++) {
+    // Pixel edges line up, so output p covers source p / scale.
+    const centre = (p + 0.5) / scale - 0.5;
+    const first = Math.floor(centre);
+    const t = centre - first;
+    weight.set([
+      ((-0.5 * t + 1) * t - 0.5) * t,
+      (1.5 * t - 2.5) * t * t + 1,
+      ((-1.5 * t + 2) * t + 0.5) * t,
+      (0.5 * t - 0.5) * t * t,
+    ], p * 4);
+    for (let k = 0; k < 4; k++) at[p * 4 + k] = Math.min(from - 1, Math.max(0, first - 1 + k));
+  }
+  return { at, weight };
+}
+
+/**
+ * An enlarged copy; the same picture when `scale` is at most 1. Sharp takes the whole part of
+ * `scale` and keeps the source's own pixels; smooth takes all of it and rounds the sides.
+ */
+export function enlargeRgba<T extends { width: number; height: number; rgba: Uint8Array | Uint8ClampedArray }>(
+  image: T,
+  scale: number,
+  mode: PixelMode = 'smooth'
+): T {
+  if (mode === 'sharp') scale = Math.floor(scale);
+  if (!(scale > 1)) return image;
+  const keep = (out: Uint8ClampedArray) => (image.rgba instanceof Uint8ClampedArray ? out : new Uint8Array(out.buffer));
+  if (mode === 'sharp') {
+    const rgba = repeatPixels(image.rgba, image.width, image.height, scale);
+    return { ...image, width: image.width * scale, height: image.height * scale, rgba: keep(rgba) };
+  }
+  const width = Math.round(image.width * scale);
+  const height = Math.round(image.height * scale);
+  const across = taps(image.width, width, scale);
+  const down = taps(image.height, height, scale);
+  const source = image.rgba;
+  const stride = width * 4;
+  // Premultiplied, so the colour under a transparent pixel never tints an edge.
+  const rows = new Float32Array(stride * image.height);
+  for (let y = 0, to = 0; y < image.height; y++) {
+    const row = y * image.width * 4;
+    for (let x = 0; x < width; x++, to += 4) {
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let k = x * 4; k < x * 4 + 4; k++) {
+        const from = row + across.at[k] * 4;
+        const alpha = source[from + 3] * across.weight[k];
+        r += source[from] * alpha;
+        g += source[from + 1] * alpha;
+        b += source[from + 2] * alpha;
+        a += alpha;
+      }
+      rows[to] = r;
+      rows[to + 1] = g;
+      rows[to + 2] = b;
+      rows[to + 3] = a;
+    }
+  }
+  const out = new Uint8ClampedArray(stride * height);
+  for (let y = 0, to = 0; y < height; y++) {
+    const k = y * 4;
+    const i0 = down.at[k] * stride, i1 = down.at[k + 1] * stride, i2 = down.at[k + 2] * stride, i3 = down.at[k + 3] * stride;
+    const w0 = down.weight[k], w1 = down.weight[k + 1], w2 = down.weight[k + 2], w3 = down.weight[k + 3];
+    for (let i = 0; i < stride; i += 4, to += 4) {
+      const alpha = rows[i0 + i + 3] * w0 + rows[i1 + i + 3] * w1 + rows[i2 + i + 3] * w2 + rows[i3 + i + 3] * w3;
+      if (alpha < 0.5) continue;
+      for (let c = 0; c < 3; c++) {
+        out[to + c] = (rows[i0 + i + c] * w0 + rows[i1 + i + c] * w1 + rows[i2 + i + c] * w2 + rows[i3 + i + c] * w3) / alpha;
+      }
+      out[to + 3] = alpha;
+    }
+  }
+  return { ...image, width, height, rgba: keep(out) };
+}
+
 /** Source-over of two equally sized straight-alpha buffers. */
 export function compositeOver(under: Uint8ClampedArray, over: Uint8ClampedArray, opacity = 1): Uint8ClampedArray {
   const out = new Uint8ClampedArray(under);

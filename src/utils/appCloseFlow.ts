@@ -136,6 +136,9 @@ export interface FinalizeAppCloseDeps {
   destroyTauriWindow?: () => Promise<void>;
   closeBrowserWindow?: () => void;
   closeRecoverySession?: (docId: string) => Promise<void>;
+  /** Gives back the name of the copy it made, if any. */
+  retainRecoverySession?: (docId: string) => Promise<string | null | void>;
+  discardRecoveryCopy?: (copy: string) => Promise<void>;
   closeTimelapseSession?: (docId: string) => Promise<void>;
   flushBrushSettings?: () => void;
 }
@@ -146,9 +149,9 @@ async function destroyNativeWindow(): Promise<void> {
 }
 
 /**
- * Performs clean shutdown: flushes brush settings, closes active recovery sessions
- * (so intentionally closed/discarded canvases do not trigger crash recovery next launch),
- * and destroys the window.
+ * Performs clean shutdown: flushes brush settings, keeps unsaved canvases under "Recently Closed",
+ * closes the recovery sessions so that none shows as a crash, and destroys the window. When an
+ * unsaved canvas cannot be kept, nothing is closed and the window stays.
  */
 export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise<void> {
   if (finalizingAppClose) return;
@@ -159,6 +162,10 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
   const flushBrush = deps.flushBrushSettings ?? flushPendingBrushSettingsSave;
   const closeRecovery =
     deps.closeRecoverySession ?? ((id: string) => recoveryService.closeSession(id));
+  const retainRecovery =
+    deps.retainRecoverySession ?? ((id: string) => recoveryService.retainSession(id));
+  const discardCopy =
+    deps.discardRecoveryCopy ?? ((copy: string) => recoveryService.discardCrashedSession(copy));
   const closeTimelapse =
     deps.closeTimelapseSession ?? ((id: string) => globalTimelapseManager.detachSession(id));
   const checkTauri = deps.isTauri ?? isTauriEnvironment;
@@ -166,12 +173,31 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
   try {
     flushBrush();
 
-    const openDocIds = useDocumentStore.getState().documents.map((d) => d.id);
-    if (openDocIds.length > 0) {
+    const openDocs = useDocumentStore.getState().documents;
+    // Unsaved work first: nothing is closed unless all of it was kept.
+    const kept = await Promise.allSettled(openDocs.filter((d) => d.isDirty).map((d) => retainRecovery(d.id)));
+    const failed = kept.find((result) => result.status === 'rejected');
+    if (failed) {
+      console.error('Could not keep an unsaved canvas:', failed.reason);
+      // Every canvas stays open, so the copies this attempt made are spare.
+      const spare = kept.flatMap((result) => (result.status === 'fulfilled' && result.value ? [result.value] : []));
+      await Promise.race([
+        Promise.allSettled(spare.map(discardCopy)),
+        new Promise((resolve) => setTimeout(resolve, RECOVERY_CLEANUP_TIMEOUT_MS)),
+      ]);
+      finalizingAppClose = false;
+      uiStoreActions.setAppClosePrompt((prev) => ({ ...prev, isBusy: false }));
+      uiStoreActions.showToast(
+        t('Could not keep your unsaved work, so nothing was closed. Save your canvases or free disk space, then try again.')
+      );
+      return;
+    }
+
+    if (openDocs.length > 0) {
       let timerId: ReturnType<typeof setTimeout> | null = null;
       const cleanupAll = Promise.allSettled(
         [
-          ...openDocIds.flatMap((id) => [closeRecovery(id), closeTimelapse(id)]),
+          ...openDocs.flatMap(({ id }) => [closeRecovery(id), closeTimelapse(id)]),
           useAgentExportStore.getState().running?.cancel(),
         ]
       );

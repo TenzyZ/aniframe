@@ -11,7 +11,9 @@ export interface LiveViewCall {
   options: DispatchOptions;
   /** The document before the action, or null when none is open. */
   before: McpEditorSnapshot | null;
-  look: 'auto' | 'wide';
+  look: 'auto' | 'wide' | 'both';
+  /** The time by which the pictures must be made, as `Date.now` counts. */
+  deadline?: number;
 }
 
 export interface LiveView {
@@ -20,6 +22,8 @@ export interface LiveView {
   /** One or two short sentences: what the picture shows, and any warning. */
   text: string;
   meta: Record<string, unknown>;
+  /** A second picture with its own text, placed after the first: the whole canvas beside a close-up. */
+  second?: { image: RgbaImage; text: string };
 }
 
 /** Runs before the action. What it returns runs once the action succeeded. */

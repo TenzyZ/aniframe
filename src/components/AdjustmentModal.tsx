@@ -2,10 +2,16 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { X, Trash2 } from 'lucide-react';
 import {
   AdjustmentLayerData,
+  AdjustmentLayerType,
   CurvesAdjustmentData,
   GradientMapAdjustmentData,
   LevelsAdjustmentData,
   ColorBalanceAdjustmentData,
+  BrightnessContrastAdjustmentData,
+  HueSaturationAdjustmentData,
+  PosterizeAdjustmentData,
+  InvertAdjustmentData,
+  ThresholdAdjustmentData,
   GradientStop,
   ToneCurvePoints,
 } from '../types/editor';
@@ -19,8 +25,8 @@ import { isImeComposing, useI18n } from '../i18n';
 export interface AdjustmentModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onApply: (type: 'curves' | 'gradient-map' | 'levels' | 'color-balance', data: AdjustmentLayerData) => void;
-  initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance';
+  onApply: (type: AdjustmentLayerType, data: AdjustmentLayerData) => void;
+  initialType?: AdjustmentLayerType;
   initialData?: AdjustmentLayerData;
   editingLayerId?: string | null;
   onPreviewChange?: (data: AdjustmentLayerData | null, enabled: boolean) => void;
@@ -110,7 +116,7 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
   histogramImageData: _histogramImageData,
 }) => {
   const { t, tc, td } = useI18n();
-  const [activeTab, setActiveTab] = useState<'curves' | 'gradient-map' | 'levels' | 'color-balance'>(initialType);
+  const [activeTab, setActiveTab] = useState<AdjustmentLayerType>(initialType);
   const [previewEnabled, setPreviewEnabled] = useState(true);
 
   // Curves State
@@ -154,12 +160,32 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
   });
   const [cbRange, setCbRange] = useState<'shadows' | 'midtones' | 'highlights'>('midtones');
 
+  // Brightness / Contrast State
+  const [bc, setBc] = useState<{ brightness: number; contrast: number }>({
+    brightness: 0,
+    contrast: 0,
+  });
+
+  // Hue / Saturation / Lightness State
+  const [hsl, setHsl] = useState<{ hue: number; saturation: number; lightness: number }>({
+    hue: 0,
+    saturation: 0,
+    lightness: 0,
+  });
+
+  // Posterize State
+  const [posterizeLevels, setPosterizeLevels] = useState<number>(4);
+
+  // Threshold State
+  const [thresholdValue, setThresholdValue] = useState<number>(128);
+
   // Load initial data
   useEffect(() => {
     if (initialType) {
       setActiveTab(initialType);
     }
     if (initialData) {
+      setActiveTab(initialData.type);
       if (initialData.type === 'curves') {
         setCurves(JSON.parse(JSON.stringify(initialData.curves)));
       } else if (initialData.type === 'gradient-map') {
@@ -181,6 +207,21 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
           highlights: [...initialData.highlights],
           preserveLuminosity: initialData.preserveLuminosity ?? true,
         });
+      } else if (initialData.type === 'brightness-contrast') {
+        setBc({
+          brightness: initialData.brightness,
+          contrast: initialData.contrast,
+        });
+      } else if (initialData.type === 'hue-saturation') {
+        setHsl({
+          hue: initialData.hue,
+          saturation: initialData.saturation,
+          lightness: initialData.lightness,
+        });
+      } else if (initialData.type === 'posterize') {
+        setPosterizeLevels(initialData.levels);
+      } else if (initialData.type === 'threshold') {
+        setThresholdValue(initialData.threshold);
       }
     }
   }, [initialType, initialData, isOpen]);
@@ -206,8 +247,41 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
           type: 'color-balance',
           ...colorBalance,
         } as ColorBalanceAdjustmentData;
+      case 'brightness-contrast':
+        return {
+          type: 'brightness-contrast',
+          ...bc,
+        } as BrightnessContrastAdjustmentData;
+      case 'hue-saturation':
+        return {
+          type: 'hue-saturation',
+          ...hsl,
+        } as HueSaturationAdjustmentData;
+      case 'posterize':
+        return {
+          type: 'posterize',
+          levels: posterizeLevels,
+        } as PosterizeAdjustmentData;
+      case 'invert':
+        return { type: 'invert' } as InvertAdjustmentData;
+      case 'threshold':
+        return {
+          type: 'threshold',
+          threshold: thresholdValue,
+        } as ThresholdAdjustmentData;
     }
-  }, [activeTab, curves, gradientStops, gradientInterpolation, levels, colorBalance]);
+  }, [
+    activeTab,
+    curves,
+    gradientStops,
+    gradientInterpolation,
+    levels,
+    colorBalance,
+    bc,
+    hsl,
+    posterizeLevels,
+    thresholdValue,
+  ]);
 
   // Notify preview changes
   useEffect(() => {
@@ -466,6 +540,14 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
         highlights: [0, 0, 0],
         preserveLuminosity: true,
       });
+    } else if (activeTab === 'brightness-contrast') {
+      setBc({ brightness: 0, contrast: 0 });
+    } else if (activeTab === 'hue-saturation') {
+      setHsl({ hue: 0, saturation: 0, lightness: 0 });
+    } else if (activeTab === 'posterize') {
+      setPosterizeLevels(4);
+    } else if (activeTab === 'threshold') {
+      setThresholdValue(128);
     }
   };
 
@@ -522,51 +604,31 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
         </div>
 
         {/* Tab Selector */}
-        <div className="flex border-b border-ui-subtle bg-ui-header p-1.5 gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('curves')}
-            className={`flex-1 py-1.5 px-2 rounded-ui-sm font-medium transition-colors cursor-pointer border ${
-              activeTab === 'curves'
-                ? 'bg-ui-control text-ui-primary border-ui-default'
-                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
-            }`}
-          >
-            {t('Tone Curves')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('gradient-map')}
-            className={`flex-1 py-1.5 px-2 rounded-ui-sm font-medium transition-colors cursor-pointer border ${
-              activeTab === 'gradient-map'
-                ? 'bg-ui-control text-ui-primary border-ui-default'
-                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
-            }`}
-          >
-            {t('Gradient Map')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('levels')}
-            className={`flex-1 py-1.5 px-2 rounded-ui-sm font-medium transition-colors cursor-pointer border ${
-              activeTab === 'levels'
-                ? 'bg-ui-control text-ui-primary border-ui-default'
-                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
-            }`}
-          >
-            {t('Levels')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('color-balance')}
-            className={`flex-1 py-1.5 px-2 rounded-ui-sm font-medium transition-colors cursor-pointer border ${
-              activeTab === 'color-balance'
-                ? 'bg-ui-control text-ui-primary border-ui-default'
-                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
-            }`}
-          >
-            {t('Color Balance')}
-          </button>
+        <div className="flex flex-wrap border-b border-ui-subtle bg-ui-header p-1.5 gap-1">
+          {([
+            ['curves', t('Tone Curves')],
+            ['levels', t('Levels')],
+            ['brightness-contrast', t('Brightness/Contrast')],
+            ['hue-saturation', t('Hue/Saturation')],
+            ['color-balance', t('Color Balance')],
+            ['gradient-map', t('Gradient Map')],
+            ['posterize', t('Posterize')],
+            ['invert', t('Invert')],
+            ['threshold', t('Threshold')],
+          ] as [AdjustmentLayerType, string][]).map(([tabId, label]) => (
+            <button
+              key={tabId}
+              type="button"
+              onClick={() => setActiveTab(tabId)}
+              className={`py-1 px-2 rounded-ui-sm font-medium transition-colors cursor-pointer border text-[11px] ${
+                activeTab === tabId
+                  ? 'bg-ui-control text-ui-primary border-ui-default'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {/* Body Content */}
@@ -1067,6 +1129,135 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
                 />
                 <span>{t('Preserve Luminosity')}</span>
               </label>
+            </div>
+          )}
+
+          {/* TAB 5: BRIGHTNESS / CONTRAST */}
+          {activeTab === 'brightness-contrast' && (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Brightness')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{bc.brightness}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={bc.brightness}
+                  onChange={(e) => setBc((prev) => ({ ...prev, brightness: Number(e.target.value) }))}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Contrast')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{bc.contrast}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={bc.contrast}
+                  onChange={(e) => setBc((prev) => ({ ...prev, contrast: Number(e.target.value) }))}
+                  className="w-full"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: HUE / SATURATION / LIGHTNESS */}
+          {activeTab === 'hue-saturation' && (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Hue')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{hsl.hue}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  value={hsl.hue}
+                  onChange={(e) => setHsl((prev) => ({ ...prev, hue: Number(e.target.value) }))}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Saturation')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{hsl.saturation}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={hsl.saturation}
+                  onChange={(e) => setHsl((prev) => ({ ...prev, saturation: Number(e.target.value) }))}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Lightness')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{hsl.lightness}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-100}
+                  max={100}
+                  value={hsl.lightness}
+                  onChange={(e) => setHsl((prev) => ({ ...prev, lightness: Number(e.target.value) }))}
+                  className="w-full"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* TAB 7: POSTERIZE */}
+          {activeTab === 'posterize' && (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Levels')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{posterizeLevels}</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={255}
+                  value={posterizeLevels}
+                  onChange={(e) => setPosterizeLevels(Number(e.target.value))}
+                  className="w-full"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* TAB 8: INVERT */}
+          {activeTab === 'invert' && (
+            <div className="py-3 text-xs text-ui-secondary">
+              {t('Inverts the RGB colors of all layers below without changing their pixels.')}
+            </div>
+          )}
+
+          {/* TAB 9: THRESHOLD */}
+          {activeTab === 'threshold' && (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-ui-muted">{t('Threshold')}</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{thresholdValue}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={255}
+                  value={thresholdValue}
+                  onChange={(e) => setThresholdValue(Number(e.target.value))}
+                  className="w-full"
+                />
+              </div>
             </div>
           )}
         </div>

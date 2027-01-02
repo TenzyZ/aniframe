@@ -9,10 +9,10 @@ import {
 } from '../services/multiplayerService';
 import { isImeComposing, useI18n } from '../i18n';
 
-const WEBSITE_URL = 'https://github.com/TenzyZ/aniframe-app';
-const RELEASES_LATEST_URL = 'https://github.com/TenzyZ/aniframe-app/releases/latest';
-const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/TenzyZ/aniframe-app/releases/latest';
-const RELEASES_URL_PREFIX = 'https://github.com/TenzyZ/aniframe-app/releases/';
+const WEBSITE_URL = 'https://github.com/TenzyZ/aniframe';
+const RELEASES_LATEST_URL = 'https://github.com/TenzyZ/aniframe/releases/latest';
+const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/TenzyZ/aniframe/releases/latest';
+const RELEASES_URL_PREFIX = 'https://github.com/TenzyZ/aniframe/releases/';
 
 function isP2pInvite(
   invite: ParsedCollabTarget | ParsedInviteLink

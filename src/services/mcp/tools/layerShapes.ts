@@ -33,6 +33,7 @@ import {
   requireArrangeableLayer,
   requireEditableLayer,
   requirePaintableLayer,
+  resolveFillBoundarySource,
   type DocPoint,
   type McpTool,
   type McpToolContext,
@@ -83,6 +84,10 @@ interface McpEncloseRequest {
   closeGap: number;
   expand: number;
   referAllLayers: boolean;
+  /** Use only this layer or folder as edges. */
+  boundaryLayerId?: string | null;
+  /** Use visible Reference layers or folders as edges. */
+  reference?: boolean;
   /** Cels not shown on the target's frame: their lines do not count. */
   hiddenLayerIds: string[];
 }
@@ -529,7 +534,7 @@ const fillEnclosed: McpTool = {
   name: 'fill_enclosed',
   title: 'Enclose fill',
   description:
-    'Colour every closed area of the line art inside an outline at once, instead of one fill_area per area. gapsOnly fills only the areas still empty. With brushRadius, points is a brush path that fills small missed gaps it passes over. Paint on a layer below the lines. ' +
+    'Fill closed areas inside an outline at once. gapsOnly fills empty gaps. With brushRadius, points is a gap-filling brush path. Paint below the lines. ' +
     COORDS,
   schema: objectSchema(
     {
@@ -540,10 +545,12 @@ const fillEnclosed: McpTool = {
       gapsOnly: { type: 'boolean' },
       color: paintColor,
       opacity: unitInterval,
-      tolerance: { type: 'integer', minimum: 0, maximum: 255, description: 'Defaults to 32.' },
-      closeGap: { type: 'integer', minimum: 0, maximum: 40, description: 'Defaults to 4.' },
-      expand: { type: 'integer', minimum: 0, maximum: 32, description: 'Grow under the lines. Try 2.' },
-      referAllLayers: { type: 'boolean', description: 'Lines on every visible layer count. Defaults to true.' },
+      tolerance: { type: 'integer', minimum: 0, maximum: 255 },
+      closeGap: { type: 'integer', minimum: 0, maximum: 40 },
+      expand: { type: 'integer', minimum: 0, maximum: 32, description: 'Grow under lines (px).' },
+      boundaryLayerId: { ...layerId, description: 'Edge layer or folder.' },
+      reference: { type: 'boolean', description: 'Use Reference layers/folders.' },
+      referAllLayers: { type: 'boolean' },
     },
     ['expectedRevision', 'layerId', 'points']
   ),
@@ -555,6 +562,16 @@ const fillEnclosed: McpTool = {
     const brushRadius = (args.brushRadius as number | undefined) ?? null;
     if (brushRadius === null && points.length < 3) throw new ToolError('An outline needs at least 3 points.');
     if (brushRadius !== null && args.gapsOnly !== undefined) throw new ToolError('gapsOnly does not apply with brushRadius.');
+    const hiddenLayerIds = hiddenCels(snapshot.timeline, layer.id);
+    const source = resolveFillBoundarySource(
+      snapshot,
+      {
+        boundaryLayerId: args.boundaryLayerId as string | undefined,
+        reference: args.reference as boolean | undefined,
+        referAllLayers: args.referAllLayers as boolean | undefined,
+      },
+      hiddenLayerIds
+    );
     options.onCursor?.([points]);
     const res = await shapes(tool).encloseFill(ctx.docId, {
       layerId: layer.id,
@@ -566,8 +583,10 @@ const fillEnclosed: McpTool = {
       tolerance: (args.tolerance as number | undefined) ?? 32,
       closeGap: (args.closeGap as number | undefined) ?? 4,
       expand: (args.expand as number | undefined) ?? 0,
-      referAllLayers: (args.referAllLayers as boolean | undefined) ?? true,
-      hiddenLayerIds: hiddenCels(snapshot.timeline, layer.id),
+      referAllLayers: source.referAllLayers,
+      boundaryLayerId: source.boundaryLayerId,
+      reference: source.reference,
+      hiddenLayerIds,
     });
     return tool.finishPaint(res, layer, `Filled the closed areas on "${layer.name}".`, 'No closed area was found to fill.');
   },
@@ -576,6 +595,3 @@ const fillEnclosed: McpTool = {
 export const layerShapesTools: McpTool[] = [
   layerMerge, textUpdate, liquifyStroke, layerWarp, comicPanels, fillEnclosed,
 ];
-
-export const layerShapesGuide =
-  'SHAPING: For a manga or storyboard page, comic_panels makes the panels first, then draw inside the frame folder. fill_enclosed flats many closed areas in one go. Fix a drawing without redrawing it with liquify_stroke (soft pushes and swelling) or layer_warp (perspective, puppet pins). text_update edits lettering; layer_merge flattens.';
